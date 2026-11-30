@@ -264,6 +264,25 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     el.onchange = () => { onChange(el.value); changed(); draw(); };
     return el;
   }
+  function ruleField(labelText, placeholder, reference, eligible, onChange) {
+    const label = node("label", labelText, { class: "af-rule-field" });
+    const found = eligible.some(field => field.id === reference);
+    const select = choice([["", placeholder], ...eligible.map(field => [field.id, field.label])],
+      found ? reference : "", onChange);
+    select.required = true;
+    select.setAttribute("aria-label", labelText);
+    label.append(select);
+    if (reference && !found) {
+      const previous = schema.fields.find(field => field.id === reference);
+      const text = previous ? "原設定「" + previous.label + "」目前無法用於此規則。" : "原設定的欄位已不存在。";
+      label.append(node("small", text + "請重新選擇。", { class: "af-warning", role: "status" }));
+      select.setAttribute("aria-invalid", "true");
+      select.setCustomValidity("請重新選擇" + labelText + "。");
+    } else if (!eligible.length) {
+      label.append(node("small", "請先設定一律顯示的「人數／整數」欄位。", { class: "af-warning" }));
+    }
+    return label;
+  }
   function fieldInput(labelText, value, onChange, type = "text") {
     const label = node("label", labelText), input = node("input", null, { type });
     if (type === "checkbox") input.checked = !!value;
@@ -329,17 +348,29 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     schema.rules.forEach((rule, i) => {
       const row = node("fieldset", null, { class: "af-rule" });
       row.append(node("legend", "驗證 " + (i + 1)));
-      row.append(choice([["sum", "總數等於各項加總"], ["max", "人數不超過另一欄位"]], rule.type, v => {
+      const typeLabel = node("label", "驗證方式", { class: "af-rule-field" });
+      const typeSelect = choice([["sum", "總數等於各項加總"], ["max", "人數不超過另一欄位"]], rule.type, v => {
         rule.type = v;
-        if (v === "sum") { rule.fields = []; rule.constant = 0; } else rule.other = "";
-      }));
-      row.append(choice([["", "選擇目標欄位"], ...numeric.map(f => [f.id, f.label])], rule.target, v => { rule.target = v; }));
+        if (v === "sum") { rule.fields ??= []; rule.constant ??= 0; }
+      });
+      typeSelect.setAttribute("aria-label", "驗證方式");
+      typeLabel.append(typeSelect);
+      const target = ruleField("目標欄位", "選擇要檢查的人數", rule.target, numeric, v => {
+        rule.target = v;
+        if (rule.type === "max" && rule.other === v) rule.other = "";
+        if (rule.type === "sum") rule.fields = (rule.fields || []).filter(id => id !== v);
+      });
+      row.append(typeLabel, target);
       if (rule.type === "sum") {
         row.append(fieldInput("加上固定人數（如員工本人 1 人）", rule.constant, v => { rule.constant = v; }, "number"));
         for (const f of numeric.filter(f => f.id !== rule.target)) row.append(fieldInput(f.label, rule.fields?.includes(f.id), checked => {
           rule.fields = checked ? [...(rule.fields || []), f.id] : (rule.fields || []).filter(id => id !== f.id);
         }, "checkbox"));
-      } else row.append(choice([["", "選擇上限欄位"], ...numeric.filter(f => f.id !== rule.target).map(f => [f.id, f.label])], rule.other, v => { rule.other = v; }));
+      } else {
+        const upper = ruleField("上限欄位", "選擇可比較的人數", rule.other,
+          numeric.filter(f => f.id !== rule.target), v => { rule.other = v; });
+        row.append(upper);
+      }
       row.append(fieldInput("錯誤提示", rule.message, v => { rule.message = v; }), icon("×", "刪除驗證規則", () => { schema.rules.splice(i, 1); }));
       rules.append(row);
     });
@@ -887,6 +918,8 @@ const styles = `<style>
 .af-section .af-primary,.ar-page .af-primary{background:#c8103d;color:white;border-color:#c8103d}.af-section .af-icon{width:40px;height:40px;padding:0;font-size:20px}
 .af-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,.75fr);gap:24px}.af-section form{padding:0 18px}.af-section fieldset#af-controls{border:0;padding:0;margin:0}
 .af-field-editor,.af-rule{border:0;border-bottom:1px solid #dbe3ee;padding:14px 0;margin:0;display:grid;grid-template-columns:1fr 1fr;gap:12px}.af-field-editor legend,.af-rule legend{font-weight:700;padding-top:16px}
+.af-rule-field select{display:block;margin:0}.af-rule-field small{display:block;margin-top:4px}
+@media(max-width:480px){.af-rule{grid-template-columns:minmax(0,1fr)}}
 .af-field-editor .af-actions{grid-column:1/-1;justify-content:flex-end}.af-field{padding:10px 0}.af-field label{display:block;font-weight:600;margin-bottom:6px}.af-field small{display:block;color:#536575;margin-top:4px}.af-options label{display:flex;gap:8px;align-items:center}
 .af-preview{border-left:1px solid #dbe3ee;padding-left:24px;align-self:start}.af-preview h3{margin-top:0}.af-preview input,.af-preview textarea{background:#fafcfd}
 .af-warning,#af-warnings{color:#9a4800;line-height:1.6}#af-status,#ar-status{padding:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}

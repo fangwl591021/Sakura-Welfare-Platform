@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Script } from 'node:vm';
 import { pathToFileURL } from 'node:url';
 import { handleActivityHistory } from '../src/activity-history.js';
+import { normalizeActivityForm } from '../src/activity-form-schema.js';
 const bundle=process.env.STORE_APP_BUNDLE;
 const liveOrigin=process.env.ACTIVITY_HISTORY_LIVE_UI==='1'
   ?'https://sakura-welfare-platform.fangwl591021.workers.dev':'';
@@ -207,7 +208,15 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
   const f=fixture(t), origin='https://isolated.test';
   f.sqlite.prepare("UPDATE welfare_activity_events SET status='closed' WHERE id='club'").run();
   f.sqlite.prepare("UPDATE welfare_activity_forms SET schema_json=? WHERE event_id='old' AND revision=2")
-    .run(JSON.stringify({version:1,fields:[{id:'department',label:'部門',help:'請填部門名稱',type:'text',required:true}],rules:[]}));
+    .run(JSON.stringify(normalizeActivityForm({
+      fields:[
+        {id:'department',label:'部門',help:'請填部門名稱',type:'text',required:true},
+        {id:'total',label:'報名人數',type:'number'},
+        {id:'gift',label:'交換禮物人數',type:'number'},
+        {id:'guests',label:'眷屬人數',type:'number'}
+      ],
+      rules:[{type:'max',target:'gift',other:'total',message:'交換禮物人數不可超過報名人數。'}]
+    })));
   // The live check replays only the HTML. Every interaction uses the in-memory fixture.
   const renderPaths=['/activity-checkin-admin','/activity-checkin-admin?view=history&embedded=1'];
   const renderedPages=new Map(await Promise.all(renderPaths.map(async path=>{
@@ -219,6 +228,7 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
   page.setDefaultTimeout(7000);
   const errors=[];
   let interruptDraftLoad = false;
+  let savedRuleRequest;
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -245,6 +255,11 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
     }
     if(url.pathname==='/admin-api/editor-context')return route.fulfill({json:{role:'admin',editor:false}});
     if(url.pathname==='/admin-api/activity-form'){
+      if (req.method()==='POST') {
+        savedRuleRequest=req.postDataJSON();
+        const schema=normalizeActivityForm(savedRuleRequest.schema);
+        return route.fulfill({json:{success:true,schema,revision:2,message:'報名欄位已儲存。'}});
+      }
       const saved=f.sqlite.prepare('SELECT schema_json,revision FROM welfare_activity_forms WHERE event_id=? ORDER BY revision DESC LIMIT 1')
         .get(url.searchParams.get('event_id'));
       return route.fulfill({json:{success:true,schema:saved?JSON.parse(saved.schema_json):{fields:[],rules:[]},revision:saved?.revision||0,registrations:[]}});
@@ -302,5 +317,33 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
   assert.equal(await page.locator('#eventForm [name="location"]').inputValue(),'台中');
   assert.equal(await page.locator('#eventForm [name="status"]').inputValue(),'draft');
   assert.equal(await page.locator('#eventForm [name="start_at"]').inputValue(),'');
+  const target = page.getByRole('combobox',{name:'目標欄位'});
+  const upper = page.getByRole('combobox',{name:'上限欄位'});
+  const method = page.getByRole('combobox',{name:'驗證方式'});
+  assert.equal(await target.inputValue(),'gift');
+  assert.equal(await target.locator('option:checked').textContent(),'交換禮物人數');
+  assert.equal(await upper.inputValue(),'total');
+  assert.equal(await upper.locator('option:checked').textContent(),'報名人數');
+  assert.equal(await upper.evaluate(el=>getComputedStyle(el).color),'rgb(21, 86, 163)');
+
+  await method.selectOption('sum');
+  await method.selectOption('max');
+  assert.equal(await upper.inputValue(),'total');
+  await page.locator('#af-fields .af-field-editor').nth(2).getByLabel('類型').selectOption('text');
+  await page.getByText('原設定「交換禮物人數」目前無法用於此規則。請重新選擇。').waitFor();
+  assert.equal(await target.getAttribute('aria-invalid'),'true');
+  assert.equal(await target.inputValue(),'');
+  assert.equal(await upper.inputValue(),'total');
+  await page.locator('#af-confirm').check();
+  await page.locator('#af-save').click();
+  assert.equal(savedRuleRequest,undefined);
+  await target.selectOption('guests');
+  assert.equal(await upper.inputValue(),'total');
+  await page.locator('#af-confirm').check();
+  await page.locator('#af-save').click();
+  await page.getByText('報名欄位已儲存。',{exact:true}).waitFor();
+  assert.deepEqual(normalizeActivityForm(savedRuleRequest.schema).rules[0],{
+    type:'max',target:'guests',other:'total',message:'交換禮物人數不可超過報名人數。'
+  });
   assert.deepEqual(errors,[]);
 });
