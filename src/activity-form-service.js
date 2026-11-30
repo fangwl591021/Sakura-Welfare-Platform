@@ -1,3 +1,5 @@
+import { activityEmployeeWriteGuard, canRegisterForActivity, isRestrictedActivity, readActivityEmployeeNo } from './activity-audience.js';
+export { canRegisterForActivity } from './activity-audience.js';
 import { generateActivityForm, normalizeActivityForm, validateActivityAnswers } from "./activity-form-schema.js";
 import { ACTIVITY_IMPORT_BODY_LIMIT, validateActivityImportFile, extractActivityImport } from "./activity-import.js";
 import { extractActivityPdf } from "./activity-pdf-upload.js";
@@ -40,22 +42,10 @@ export async function authorizeActivityFormAdmin(request, db, env, deps) {
   return "line:" + identity.lineUserId;
 }
 
-export function canRegisterForActivity(event, member) {
-  let audience;
-  try { audience = Array.isArray(event.audience_scope) ? event.audience_scope : JSON.parse(event.audience_scope || '["all"]'); }
-  catch { return false; }
-  if (!Array.isArray(audience)) return false;
-  if (audience.includes("all")) return true;
-  const bound = member?.status === "active" && member?.bind_status === "bound";
-  const type = bound ? member.member_type : "visitor";
-  if (audience.includes("visitor") && type === "visitor") return true;
-  if (audience.includes("employee") && ["employee", "foreign_employee", "manager"].includes(type)) return true;
-  return audience.includes("manager") && type === "manager";
-}
-
 function publicEvent(row) {
   return { id: row.id, title: row.title, description: row.description, location: row.location,
     start_at: row.start_at, end_at: row.end_at, cover_image_url: row.cover_image_url || "",
+    ...(isRestrictedActivity(row.audience_scope) && row.cover_image_key?.startsWith("workspace/activity/") ? { private_cover: true } : {}),
     registration_start_at: row.registration_start_at || "", registration_end_at: row.registration_end_at || "" };
 }
 
@@ -203,23 +193,26 @@ async function registrationRequest(request, env, deps) {
   if (!eventId && request.method === "GET") {
     const rows = await db.prepare(`SELECT e.* FROM welfare_activity_events e WHERE status = 'active'
       AND EXISTS(SELECT 1 FROM welfare_activity_forms f WHERE f.event_id = e.id) ORDER BY start_at LIMIT 100`).all();
+    const employeeNo = rows.results?.some(event => isRestrictedActivity(event.audience_scope)) ? await readActivityEmployeeNo(db, identity.lineUserId) : null;
     const events = (rows.results || []).flatMap(event => {
       const state = registrationWindowState(event);
-      if (!["open", "not_started"].includes(state) || !canRegisterForActivity(event, member) || clubPolicy.announcements.has(event.id)) return [];
+      if (!["open", "not_started"].includes(state) || !canRegisterForActivity(event, member, employeeNo) || clubPolicy.announcements.has(event.id)) return [];
       return [{ ...publicEvent(event), registration_state: state }];
     });
     return json({ success: true, events });
   }
   if (typeof eventId !== "string" || !eventId || eventId.length > 100) return invalid("請選取活動。");
   const event = await db.prepare("SELECT * FROM welfare_activity_events WHERE id = ?").bind(eventId).first();
-  if (!event || !canRegisterForActivity(event, member)) return denied();
+  if (!event) return denied();
+  const employeeNo = isRestrictedActivity(event.audience_scope) ? await readActivityEmployeeNo(db, identity.lineUserId) : null;
+  if (!canRegisterForActivity(event, member, employeeNo)) return denied();
   const ownSql = "SELECT * FROM welfare_activity_registrations WHERE event_id = ? AND line_user_id = ?";
   const existing = await db.prepare(ownSql).bind(eventId, identity.lineUserId).first();
   if (existing) {
     const edit=await registrationEditState(db,event,existing,clubPolicy);
     if(request.method==='POST' && body.action==='update_registration') {
       if(request.headers.get('Origin') && request.headers.get('Origin')!==new URL(request.url).origin)return denied();
-      const result=await updateOwnActivityRegistration(db,event,member,existing,body,clubPolicy,edit);
+      const result=await updateOwnActivityRegistration(db,event,member,existing,body,clubPolicy,edit,employeeNo);
       if(!result.success)return json({success:false,message:result.message},result.status);
       const updated=await registrationEditState(db,event,result.row,clubPolicy);
       return json({success:true,event:publicEvent(event),registration:ownRegistration(result.row),can_edit:updated.can_edit,
@@ -250,22 +243,23 @@ async function registrationRequest(request, env, deps) {
   const prefill = await readActivityRosterPrefill(db, member, schema);
   let answers;
   try { answers = validateActivityAnswers(schema, applyActivityRosterPrefill(body.answers, prefill)); } catch (error) { return invalid(error.message); }
+  const guard = activityEmployeeWriteGuard(event, identity.lineUserId, employeeNo);
   await db.prepare(`INSERT INTO welfare_activity_registrations
     (id, event_id, line_user_id, display_name, form_revision, schema_json, answers_json, created_at)
     SELECT ?, ?, ?, ?, ?, ?, ?, ?
     WHERE (SELECT MAX(revision) FROM welfare_activity_forms WHERE event_id = ?) = ?
-    AND EXISTS(SELECT 1 FROM welfare_activity_events WHERE id = ? AND status = 'active' AND end_at IS ?
+    AND EXISTS(SELECT 1 FROM welfare_activity_events WHERE id = ? AND status = 'active' AND audience_scope IS ? AND end_at IS ?
       AND registration_start_at IS ? AND registration_end_at IS ?
       AND (registration_start_at = '' OR julianday(registration_start_at, '-8 hours') <= julianday('now'))
-      AND (registration_end_at = '' OR julianday(registration_end_at, '-8 hours') > julianday('now')))${clubPolicy.sql}
+      AND (registration_end_at = '' OR julianday(registration_end_at, '-8 hours') > julianday('now')))${clubPolicy.sql}${guard.sql}
     ON CONFLICT(event_id, line_user_id) DO NOTHING`).bind(crypto.randomUUID(), eventId, identity.lineUserId,
     identity.displayName || "", form.revision, JSON.stringify(schema), JSON.stringify(answers),
-    new Date().toISOString(), eventId, form.revision, eventId, event.end_at,
-    event.registration_start_at, event.registration_end_at, ...(clubPolicy.sql ? [eventId] : [])).run();
+    new Date().toISOString(), eventId, form.revision, eventId, event.audience_scope, event.end_at,
+    event.registration_start_at, event.registration_end_at, ...(clubPolicy.sql ? [eventId] : []), ...guard.params).run();
   const saved = await db.prepare(ownSql).bind(eventId, identity.lineUserId).first();
   if (!saved) {
     const current = await db.prepare("SELECT * FROM welfare_activity_events WHERE id = ?").bind(eventId).first();
-    if (!current || !canRegisterForActivity(current, member)) return denied();
+    if (!current || !canRegisterForActivity(current, member, isRestrictedActivity(current.audience_scope) ? await readActivityEmployeeNo(db, identity.lineUserId) : null)) return denied();
     const state = registrationWindowState(current);
     return state !== "open" ? invalid(REGISTRATION_WINDOW_MESSAGES[state]) : conflict();
   }

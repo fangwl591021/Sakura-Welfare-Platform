@@ -24,7 +24,19 @@ export const installActivityCover = String.raw`function installActivityCover(hea
   function reset(event = {}) {
     sequence++; converting = false; pending = null; el("file").value = ""; el("login").hidden = true;
     urlField.value = event.cover_image_url || ""; keyField.value = event.cover_image_key || "";
-    picture(urlField.value); status(urlField.value ? "已載入活動封面。" : "尚未設定活動封面。");
+    let restricted = false;
+    try { const scope = JSON.parse(event.audience_scope); restricted = scope?.mode === "restricted" || scope?.includes?.("restricted"); } catch {}
+    const path = "/file/" + encodeURIComponent(keyField.value);
+    if (restricted && keyField.value.startsWith("workspace/activity/")) {
+      picture(""); el("remove").hidden = false;
+      const current = sequence;
+      headers().then(auth => fetch(path, { headers: auth, cache: "no-store" })).then(response => {
+        if (!response.ok) throw new Error("封面讀取失敗");
+        return response.blob();
+      }).then(blob => { if (current === sequence) { const url = URL.createObjectURL(blob); picture(url); preview = url; } })
+        .catch(() => { if (current === sequence) status("活動封面暫時無法顯示。"); });
+    } else picture(urlField.value);
+    status(urlField.value ? "已載入活動封面。" : "尚未設定活動封面。");
   }
   async function pdfCover(file, current) {
     const base = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.3.289/";

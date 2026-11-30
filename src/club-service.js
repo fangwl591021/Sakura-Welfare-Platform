@@ -1,3 +1,4 @@
+import { isRestrictedActivity, readActivityEmployeeNo } from './activity-audience.js';
 import { authorizeActivityFormAdmin, canRegisterForActivity } from './activity-form-service.js';
 import { registrationWindowState } from './activity-registration-window.js';
 import { translateClubContent } from './club-translation.js';
@@ -34,7 +35,7 @@ async function memberFor(request, env, deps) {
     uid = await verifiedBenefitCookieUid(request, env);
     if (!uid) return null;
   }
-  return env.DB.prepare('SELECT member_type,status,bind_status FROM welfare_members WHERE line_user_id=?').bind(uid).first();
+  return env.DB.prepare('SELECT line_user_id,member_type,status,bind_status FROM welfare_members WHERE line_user_id=?').bind(uid).first();
 }
 const employee = member => canRegisterForActivity({ audience_scope: '["employee"]' }, member);
 function translated(content, locale) {
@@ -164,10 +165,12 @@ async function publicDirectory(request, env, deps, url) {
   const clubs = (await env.DB.prepare('SELECT * FROM welfare_clubs ORDER BY id LIMIT 300').all()).results.map(record)
     .filter(c => c.published && c.status !== 'archived').map(c => withClubCover(translated(c, locale)));
   const clubIds = new Set(clubs.map(c => c.id));
-  const events = (await env.DB.prepare(`SELECT l.id,l.club_id,l.content_json,e.title,e.description,e.location,e.start_at,e.end_at,e.status,e.audience_scope,
+  const eventRows = (await env.DB.prepare(`SELECT l.id,l.club_id,l.content_json,e.title,e.description,e.location,e.start_at,e.end_at,e.status,e.audience_scope,
     e.registration_start_at,e.registration_end_at,EXISTS(SELECT 1 FROM welfare_activity_forms f WHERE f.event_id=e.id) AS has_form
-    FROM welfare_activity_club_links l JOIN welfare_activity_events e ON e.id=l.id WHERE e.status='active' ORDER BY e.start_at DESC LIMIT 300`).all()).results
-    .filter(e => clubIds.has(e.club_id) && canRegisterForActivity(e, member)).map(e => {
+    FROM welfare_activity_club_links l JOIN welfare_activity_events e ON e.id=l.id WHERE e.status='active' ORDER BY e.start_at DESC LIMIT 300`).all()).results;
+  const employeeNo = eventRows.some(e => isRestrictedActivity(e.audience_scope)) ? await readActivityEmployeeNo(env.DB, member?.line_user_id) : null;
+  const events = eventRows
+    .filter(e => clubIds.has(e.club_id) && canRegisterForActivity(e, member, employeeNo)).map(e => {
       const link = JSON.parse(e.content_json), window = registrationWindowState(e), mode = link.mode;
       return { id:e.id,club_id:e.club_id,title:e.title,description:e.description,location:e.location,start_at:e.start_at,end_at:e.end_at,
         registration_start_at:e.registration_start_at,registration_end_at:e.registration_end_at,kind:link.kind,mode,
@@ -180,7 +183,7 @@ async function publicDirectory(request, env, deps, url) {
     if (gallery.event_id) {
       const event = await env.DB.prepare('SELECT audience_scope FROM welfare_activity_events WHERE id=?').bind(gallery.event_id).first();
       const link = await env.DB.prepare('SELECT club_id FROM welfare_activity_club_links WHERE id=?').bind(gallery.event_id).first();
-      if (!event || link?.club_id !== gallery.club_id || !canRegisterForActivity(event, member)) continue;
+      if (!event || link?.club_id !== gallery.club_id || !canRegisterForActivity(event, member, isRestrictedActivity(event.audience_scope) ? await readActivityEmployeeNo(env.DB, member?.line_user_id) : null)) continue;
     }
     galleries.push({ ...translated(gallery, locale), visibility: 'employee' });
   }
@@ -222,7 +225,7 @@ async function media(request, env, deps, url) {
       if (gallery.event_id) {
         const event = await db.prepare(`SELECT e.audience_scope,l.club_id FROM welfare_activity_events e
           JOIN welfare_activity_club_links l ON l.id=e.id WHERE e.id=?`).bind(gallery.event_id).first();
-        if (!event || event.club_id !== row.club_id || !canRegisterForActivity(event,member)) continue;
+        if (!event || event.club_id !== row.club_id || !canRegisterForActivity(event,member, isRestrictedActivity(event.audience_scope) ? await readActivityEmployeeNo(db, member?.line_user_id) : null)) continue;
       }
       allowed = true; break;
     }

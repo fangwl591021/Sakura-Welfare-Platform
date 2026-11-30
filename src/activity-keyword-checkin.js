@@ -1,4 +1,4 @@
-import { canRegisterForActivity } from "./activity-form-service.js";
+import { activityEmployeeWriteGuard, canRegisterForActivity, isRestrictedActivity, readActivityEmployeeNo } from "./activity-audience.js";
 
 const FLOW = "activity_keyword_checkin";
 const ruleId = eventId => "activity-checkin:" + eventId;
@@ -75,7 +75,8 @@ export async function checkinByActivityKeyword({ db, item, rule, signatureVerifi
     const event = await db.prepare("SELECT * FROM welfare_activity_events WHERE id = ?").bind(eventId).first();
     if (!event || event.status !== "active") return failure("closed", "此活動尚未開放或已關閉簽到。");
     const member = await db.prepare("SELECT member_type, status, bind_status FROM welfare_members WHERE line_user_id = ? LIMIT 1").bind(userId).first();
-    if (!canRegisterForActivity(event, member)) return failure("denied", "目前身分不符合此活動資格，無法簽到。");
+    const employeeNo = isRestrictedActivity(event.audience_scope) ? await readActivityEmployeeNo(db, userId) : null;
+    if (!canRegisterForActivity(event, member, employeeNo)) return failure("denied", "目前身分不符合此活動資格，無法簽到。");
     const registration = await db.prepare("SELECT id, display_name FROM welfare_activity_registrations WHERE event_id = ? AND line_user_id = ?").bind(eventId, userId).first();
     if (!registration) return failure("not_registered", "你尚未報名此活動，請先完成報名再簽到。");
     const previous = await db.prepare("SELECT checked_at, raw_payload FROM welfare_activity_checkins WHERE event_id = ? AND line_user_id = ?").bind(eventId, userId).first();
@@ -90,6 +91,7 @@ export async function checkinByActivityKeyword({ db, item, rule, signatureVerifi
     if (now > end) return failure("ended", "簽到已截止。");
     const id = crypto.randomUUID();
     // Recheck mutable event/rule/registration state in the INSERT; the existing unique key prevents QR/keyword races.
+    const guard = activityEmployeeWriteGuard(event, userId, employeeNo);
     const saved = await db.prepare(`INSERT INTO welfare_activity_checkins
       (id, event_id, line_user_id, display_name, picture_url, checkin_status, checked_at, raw_payload)
       SELECT ?, e.id, ?, r.display_name, '', 'checked_in', datetime('now','+8 hours'), ?
@@ -102,13 +104,13 @@ export async function checkinByActivityKeyword({ db, item, rule, signatureVerifi
         AND ((?=0 AND NOT EXISTS(SELECT 1 FROM welfare_members WHERE line_user_id=?))
           OR (?=1 AND EXISTS(SELECT 1 FROM welfare_members WHERE line_user_id=?
             AND member_type IS ? AND status IS ? AND bind_status IS ?)))
-        AND julianday('now') BETWEEN julianday(?) AND julianday(?)
+        AND julianday('now') BETWEEN julianday(?) AND julianday(?)${guard.sql}
       ON CONFLICT(event_id,line_user_id) DO NOTHING`)
       .bind(id, userId, JSON.stringify({ source: FLOW, webhook_event_id: item.eventId || "", registration_id: registration.id }),
         userId, rule.id, eventId, event.audience_scope, event.checkin_start_at, event.checkin_end_at, keyword, rule.metadata_json,
         registration.id, member ? 1 : 0, userId, member ? 1 : 0, userId,
         member?.member_type ?? null, member?.status ?? null, member?.bind_status ?? null,
-        new Date(start).toISOString(), new Date(end).toISOString()).run();
+        new Date(start).toISOString(), new Date(end).toISOString(), ...guard.params).run();
     if (!saved.meta?.changes) return failure("state_changed", "簽到資料已更新或已完成簽到，請重新輸入關鍵字確認。");
     const result = await db.prepare("SELECT checked_at FROM welfare_activity_checkins WHERE id = ?").bind(id).first();
     return { success: true, code: "checked_in", text: "「" + event.title + "」簽到成功，已核銷出席。\n簽到時間：" + result.checked_at + "\n本次不贈扣點數。" };

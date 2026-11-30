@@ -1,4 +1,4 @@
-import { canRegisterForActivity } from "./activity-form-service.js";
+import { activityEmployeeWriteGuard, canRegisterForActivity, isRestrictedActivity, readActivityEmployeeNo } from "./activity-audience.js";
 import { activityKeywordTime } from "./activity-keyword-checkin.js";
 
 const attendanceFailure = (code, message) => ({ success: false, code, message });
@@ -29,7 +29,8 @@ export async function readActivityAttendanceCandidate(db, eventId, userId, now =
   const event = await db.prepare("SELECT * FROM welfare_activity_events WHERE id = ?").bind(eventId).first();
   if (!event || event.status !== "active") return attendanceFailure("closed", "活動未啟用或已關閉。");
   const member = await db.prepare("SELECT member_type, status, bind_status FROM welfare_members WHERE line_user_id = ? LIMIT 1").bind(userId).first();
-  if (!canRegisterForActivity(event, member)) return attendanceFailure("denied", "目前身分不符合活動資格。");
+  const employeeNo = isRestrictedActivity(event.audience_scope) ? await readActivityEmployeeNo(db, userId) : null;
+  if (!canRegisterForActivity(event, member, employeeNo)) return attendanceFailure("denied", "目前身分不符合活動資格。");
   const registration = await db.prepare("SELECT id, display_name, schema_json, answers_json FROM welfare_activity_registrations WHERE event_id = ? AND line_user_id = ?").bind(eventId, userId).first();
   if (!registration) return attendanceFailure("not_registered", "尚未報名此活動，不能核銷出席。");
   const previous = await db.prepare("SELECT id, checked_at, raw_payload FROM welfare_activity_checkins WHERE event_id = ? AND line_user_id = ?").bind(eventId, userId).first();
@@ -39,15 +40,16 @@ export async function readActivityAttendanceCandidate(db, eventId, userId, now =
     if (now < start) return attendanceFailure("not_started", "簽到尚未開始。");
     if (now > end) return attendanceFailure("ended", "簽到已截止。");
   }
-  return { success: true, event, member, registration, previous, userId, start, end };
+  return { success: true, event, member, employeeNo, registration, previous, userId, start, end };
 }
 
 // Actor and userId must come from the authenticated server adapter, never a claimed role.
 export async function commitActivityAttendance(db, candidate, { actor, source, qrToken = null, attendanceCount = null }) {
-  const { event, member, registration, previous, userId, start, end } = candidate;
+  const { event, member, employeeNo, registration, previous, userId, start, end } = candidate;
   if (previous) return { success: true, code: "already_checked_in", message: "已完成簽到，不會重複核銷。", data: { checked_at: previous.checked_at, display_name: registration.display_name, ...(storedAttendanceCount(previous.raw_payload)!==null?{attendance_count:storedAttendanceCount(previous.raw_payload)}:{}) } };
   const id = crypto.randomUUID();
   const audit = JSON.stringify({ source, actor, registration_id: registration.id, ...(attendanceCount!==null?{attendance_count:attendanceCount}:{}) });
+  const guard = activityEmployeeWriteGuard(event, userId, employeeNo);
   const saved = await db.prepare(`INSERT INTO welfare_activity_checkins
     (id,event_id,line_user_id,display_name,picture_url,checkin_status,checked_at,raw_payload)
     SELECT ?,e.id,?,r.display_name,'','checked_in',datetime('now','+8 hours'),?
@@ -56,12 +58,12 @@ export async function commitActivityAttendance(db, candidate, { actor, source, q
       AND r.id=? AND r.display_name IS ? AND (? IS NULL OR (r.schema_json IS ? AND r.answers_json IS ?)) AND (? IS NULL OR e.qr_token=?)
       AND ((?=0 AND NOT EXISTS(SELECT 1 FROM welfare_members WHERE line_user_id=?))
         OR (?=1 AND EXISTS(SELECT 1 FROM welfare_members WHERE line_user_id=? AND member_type IS ? AND status IS ? AND bind_status IS ?)))
-      AND julianday('now') BETWEEN julianday(?) AND julianday(?)
+      AND julianday('now') BETWEEN julianday(?) AND julianday(?)${guard.sql}
     ON CONFLICT(event_id,line_user_id) DO NOTHING`)
     .bind(id, userId, audit, userId, event.id, event.audience_scope, event.checkin_start_at, event.checkin_end_at,
       registration.id, registration.display_name, attendanceCount, registration.schema_json, registration.answers_json, qrToken, qrToken, member ? 1 : 0, userId, member ? 1 : 0, userId,
       member?.member_type ?? null, member?.status ?? null, member?.bind_status ?? null,
-      new Date(start).toISOString(), new Date(end).toISOString()).run();
+      new Date(start).toISOString(), new Date(end).toISOString(), ...guard.params).run();
   const row = await db.prepare("SELECT id, checked_at, raw_payload FROM welfare_activity_checkins WHERE event_id = ? AND line_user_id = ?").bind(event.id, userId).first();
   if (!row) return attendanceFailure("state_changed", "資料或簽到時間已變更，請重新掃碼確認。");
   return { success: true, code: saved.meta?.changes ? "checked_in" : "already_checked_in",

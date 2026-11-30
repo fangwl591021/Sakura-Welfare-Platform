@@ -64,8 +64,22 @@ const install = String.raw`function installFeaturedActivities(locale, copy, help
         try {
           const url = new URL(event.cover_image_url);
           if (url.protocol === "https:") {
-            const image = document.createElement("img"); image.src = url.href; image.alt = ""; image.loading = "lazy";
-            image.onerror = () => image.remove(); link.append(image);
+            const image = document.createElement("img"); image.alt = ""; image.loading = "lazy";
+            image.onerror = () => image.remove();
+            if (event.private_cover) {
+              if (url.origin === location.origin) {
+                fetch(url.href, { headers: { Authorization: "Bearer " + token }, cache: "no-store" })
+                  .then(response => { if (!response.ok) throw new Error(); return response.blob(); })
+                  .then(blob => {
+                    if (!link.isConnected) return;
+                    const objectUrl = URL.createObjectURL(blob);
+                    image.onload = () => URL.revokeObjectURL(objectUrl);
+                    image.onerror = () => { URL.revokeObjectURL(objectUrl); image.remove(); };
+                    image.src = objectUrl;
+                    link.prepend(image);
+                  }).catch(() => {});
+              }
+            } else { image.src = url.href; link.append(image); }
           }
         } catch { /* Events without a poster use a text-only card. */ }
         const content = node("div");

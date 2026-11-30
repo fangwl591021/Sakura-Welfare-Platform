@@ -68,7 +68,7 @@ execFileSync(process.execPath, ["--test", "tests/activity-registration-edit.test
 // Self-service is owner-scoped and must retain the served activity-page scripts.
 execFileSync(process.execPath, ["--test", "tests/activity-self-service.test.mjs", "tests/activity-self-service-html.test.mjs"], { stdio: "inherit" });
 // New activity registrations use only the verified employee's own roster data.
-execFileSync(process.execPath, ["--test", "tests/activity-roster-prefill.test.mjs"], { stdio: "inherit" });
+execFileSync(process.execPath, ["--test", "tests/activity-roster-prefill.test.mjs", "tests/activity-audience.test.mjs"], { stdio: "inherit" });
 // Paid pushes require an immutable confirmed snapshot and valid roster bindings.
 execFileSync(process.execPath, ["--test", "tests/segment-audience.test.mjs", "tests/segment-push.test.mjs", "tests/segment-push-route.test.mjs", "tests/segment-push-drafts.test.mjs", "tests/segment-multifactory-integration.test.mjs"], { stdio: "inherit" });
 // Full registration exports must keep attendance, native Excel and privacy boundaries.

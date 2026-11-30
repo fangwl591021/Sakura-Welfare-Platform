@@ -729,7 +729,9 @@ const installActivityRegistration = String.raw`function installActivityRegistrat
     if (!response.ok || !result.success){const error=new Error(errorText(result.message,translations,response.status));error.status=response.status;throw error;}
     return result;
   }
+  let privateCover = "";
   function show(result) {
+    if (privateCover) { URL.revokeObjectURL(privateCover); privateCover = ""; }
     currentResult=result;editing=false;pendingEdit=null;editButton.hidden=true;cancelButton.hidden=true;reloadButton.hidden=true;
     $r('ar-submit').textContent=copy.submit;
     translations = result.translations || translations;
@@ -749,7 +751,20 @@ const installActivityRegistration = String.raw`function installActivityRegistrat
         coverLink.href = url.href; coverLink.hidden = false;
         cover.onerror = () => { cover.hidden = true; $r("ar-cover-error").hidden = false; };
         cover.onload = () => { $r("ar-cover-error").hidden = true; };
-        $r("ar-cover-error").hidden = true; cover.src = url.href; cover.hidden = false;
+        $r("ar-cover-error").hidden = true;
+        if (result.event.private_cover) {
+          coverLink.hidden = true;
+          if (url.origin === location.origin) {
+            fetch(url.href, { headers: { Authorization: "Bearer " + idToken }, cache: "no-store" })
+              .then(response => { if (!response.ok) throw new Error(); return response.blob(); })
+              .then(blob => {
+                if (currentResult !== result) return;
+                privateCover = URL.createObjectURL(blob);
+                cover.src = coverLink.href = privateCover;
+                cover.hidden = coverLink.hidden = false;
+              }).catch(() => { if (currentResult === result) cover.onerror(); });
+          }
+        } else { cover.src = url.href; cover.hidden = false; }
       }
     } catch { /* Optional cover. */ }
     $r("ar-form").hidden = false;

@@ -43,7 +43,8 @@ ON CONFLICT(id) DO UPDATE SET
   checkin_start_at = excluded.checkin_start_at,
   checkin_end_at = excluded.checkin_end_at,
   status = excluded.status,
-  audience_scope = excluded.audience_scope,
+  audience_scope = CASE WHEN substr(ltrim(welfare_activity_events.audience_scope),1,1)='{'
+    THEN welfare_activity_events.audience_scope ELSE excluded.audience_scope END,
   qr_token = excluded.qr_token,
   cover_image_url = excluded.cover_image_url,
   cover_image_key = excluded.cover_image_key,

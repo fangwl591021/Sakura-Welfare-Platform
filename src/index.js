@@ -62,6 +62,8 @@ import { isPrivateVendorApplicationCandidate, buildVendorApplicationStatusFlex }
 import { handlePrivateVendorContracts, hasUpdatedVendorContract } from "./vendor-private-contracts.js";
 import { decorateVendorPrivateContractHtml } from "./vendor-private-contracts-ui.js";
 import { createWorkspaceActivityRuntime, handleWorkspaceAgentTurn } from "./workspace/workspace-agent-entry-handler.js";
+import { canRegisterForActivity, isRestrictedActivity, readActivityEmployeeNo, restrictedAudienceLabel, validateRestrictedAudience } from "./activity-audience.js";
+import { installActivityAudiencePicker } from "./activity-audience-ui.js";
 import { handleActivityFormRequest, authorizeActivityFormAdmin } from "./activity-form-service.js";
 import { handleActivityLottery } from "./activity-lottery.js";
 import { buildActivityLotteryEntryHtml } from "./activity-lottery-ui.js";
@@ -96,7 +98,7 @@ import { employeeRosterHtml, decorateCrmUsersWithRosterLink } from "./employee-r
 import { BINDING_CHAT_LANGUAGES, bindingChatLanguage, observeBindingChatStart, detectBindingChatPayload } from "./employee-binding-chat-sync.js";
 import { recordBindingCompletion,flushBindingNotifications,readBindingHistory } from "./employee-binding-journal.js";
 import { queueRetiredIdentityMenus,repairRetiredMenuPayload } from "./rich-menu-retirement.js";
-import { editorRole,editorPresets,persistWhitelistEditorRole,reconcileEditorSession,resolveAdminPrincipal,guardAdminRequest,editorActorRole,editorCanReadEvent,filterEditorEvents,activityScopeSql } from "./editor-access.js";
+import { editorRole,editorPresets,persistWhitelistEditorRole,reconcileEditorSession,resolveAdminPrincipal,guardAdminRequest,editorActorRole,editorCanReadEvent,filterEditorEvents,activityScopeSql,readBoundedAdminJson } from "./editor-access.js";
 import { editorChatCard, decorateAdministrativeResponse,decorateWhitelistEditorPresets,editorWorkspaceHtml,welfareEditorHtml } from "./editor-ui.js";
 import { lotteryChatEntryPath } from "./workspace/dashboard-flex.js";
 import { findLineOpinion, getPendingLineOpinions, readLineOpinionContext } from "./line-opinion.js";
@@ -567,6 +569,10 @@ const welfareWorker = {
 
       const fileName = decodeURIComponent(url.pathname.split("/file/")[1] || "");
       if (fileName.startsWith(shopPhotoPrefix) || fileName.startsWith("ai_ads_private_") || fileName.startsWith("vendor_public_document_") || fileName.startsWith("vendor_private_contract_") || fileName.startsWith("club_private_media_") || fileName.startsWith("activity_story_private_") || fileName.startsWith("activity_lottery_private_video_")) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+      const activityCover = fileName.startsWith("workspace/activity/");
+      if (activityCover && !await canReadActivityCover(DB, env, request, fileName, activityAuth)) {
+        return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+      }
       const object = await BUCKET.get(fileName);
 
       if (object === null) {
@@ -578,6 +584,7 @@ const welfareWorker = {
       headers.set("Access-Control-Allow-Origin", "*");
       headers.set("Content-Disposition", "inline");
       headers.set("etag", object.httpEtag);
+      if (activityCover) headers.set("Cache-Control", "no-store");
 
       return new Response(object.body, { headers });
     }
@@ -829,12 +836,12 @@ const welfareWorker = {
         catch (error) { return Response.json({ success:false,code:error.code,message:error.message,retryable:error.status===503 }, { status:error.status||503,headers:{"Cache-Control":"no-store"} }); }
         url.searchParams.set("line_user_id", identity.lineUserId);
       }
-      return corsJson(await getMemberRedemptions(DB, url, env));
+      return corsJson(await getMemberRedemptions(DB, url, env, Boolean(bearerToken)));
     }
 
     if (request.method === "GET" && url.pathname === "/api/activity-checkin") {
       if (!DB) return corsJson({ success: false, message: "D1 binding DB is not configured." });
-      return corsJson(await getActivityCheckinPublic(DB, url, env));
+      return Response.json(await getActivityCheckinPublic(DB, url, env, request), { headers: { ...corsHeaders(), "Cache-Control": "no-store" } });
     }
 
     if (request.method === "POST" && url.pathname === "/api/activity-checkin") {
@@ -1024,7 +1031,7 @@ const welfareWorker = {
         `).all();
         return Response.json({ success: true, events: rows.results || [] }, { headers: { "Cache-Control": "no-store" } });
       }
-      return corsJson(await getActivityCheckinDashboard(DB, url, env, activityManagerActor));
+      return corsJson(await getActivityCheckinDashboard(DB, url, env, activityManagerActor, await canManageActivityAudience(request, DB, env, activityManagerActor)));
     }
 
     if (request.method === "POST" && url.pathname === "/admin-api/activity-checkin") {
@@ -1796,7 +1803,33 @@ async function listActivityEvents(db, env, origin, status = "") {
   }));
 }
 
-async function getActivityCheckinDashboard(db, url, env, actor = '') {
+async function canReadActivityCover(db, env, request, key, auth) {
+  if (!db) return false;
+  let events;
+  try {
+    events = (await db.prepare("SELECT id, audience_scope, status FROM welfare_activity_events WHERE cover_image_key=?").bind(key).all()).results;
+  } catch (error) {
+    if (/no such table: welfare_activity_events|no such column: cover_image_key/i.test(error.message)) return true;
+    return false;
+  }
+  const restricted = events.filter(event => isRestrictedActivity(event.audience_scope));
+  if (!restricted.length || events.some(event => event.status === 'active' && !isRestrictedActivity(event.audience_scope))) return true;
+  const token = (request.headers.get('Authorization') || '').match(/^Bearer\s+(.+)$/i)?.[1];
+  if (!token && !request.headers.has('X-Line-Id-Token')) return false;
+  const actor = await authorizeActivityFormAdmin(request, db, env, auth);
+  if (actor && (await filterEditorEvents(db, actor, restricted)).length) return true;
+  const identity = await verifyActivityLineIdentity(env, token);
+  const employeeNo = await readActivityEmployeeNo(db, identity?.lineUserId);
+  return restricted.some(event => event.status === 'active' && canRegisterForActivity(event, null, employeeNo));
+}
+
+async function canManageActivityAudience(request, db, env, actor) {
+  return actor && !String(actor).startsWith("editor:") && await authorizeEmployeeAutoSync(request, db, env, {
+    requireAdmin, verifyLine: verifyActivityLineIdentity, findAdmin: findAdminUidWhitelistRowReadOnly
+  });
+}
+
+async function getActivityCheckinDashboard(db, url, env, actor = "", canManageAudience = false) {
   const allEvents=await listActivityEvents(db,env,url.origin,String(url.searchParams.get('status')||''));
   const scoped=String(actor).startsWith('editor:')?await filterEditorEvents(db,actor,allEvents):allEvents;
   const requestedId=String(url.searchParams.get("event_id")||"");
@@ -1830,16 +1863,20 @@ async function getActivityCheckinDashboard(db, url, env, actor = '') {
       checkin_total: totalCheckins,
     },
     selected_event_id: eventId,
-    events,
+    can_manage_audience: Boolean(canManageAudience),
+    events: events.map(event => !canManageAudience && isRestrictedActivity(event.audience_scope)
+      ? { ...event, audience_scope: restrictedAudienceLabel } : event),
     attendance,
     ...(String(actor).startsWith('editor:')?{editor_role:editorActorRole(actor),clubs:editorActorRole(actor)==='club_editor'?(await db.prepare("SELECT id,json_extract(content_json,'$.title') AS title FROM welfare_clubs ORDER BY id").all()).results:[]}:{}),
   };
 }
 
 async function handleActivityCheckinAdminAction(request, db, env, origin, actor = '') {
-  const payload = await request.json().catch(() => ({}));
-  const action = String(payload.action || "save_event");
-  const data = payload.data || payload || {};
+  let payload;
+  try { payload = await readBoundedAdminJson(request, 600000); }
+  catch { return { success: false, message: "活動資料格式不正確或超過大小限制。" }; }
+  const action = String(payload?.action || "save_event");
+  const data = payload?.data || payload || {};
   const scopedRole=String(actor).startsWith('editor:')?editorActorRole(actor):'';
   if(scopedRole&&data.id&&!await editorCanReadEvent(db,actor,String(data.id)))return {success:false,status:403,message:'此活動不在您的單位管理範圍。'};
   if(scopedRole==='activity_editor'&&data.club_id)return {success:false,status:403,message:'一般活動不可改掛社團。'};
@@ -1883,13 +1920,43 @@ async function handleActivityCheckinAdminAction(request, db, env, origin, actor 
         || Boolean(getLineDashboardSubcommand(text)) || ["tall", "醫療院所", "取消", "確認", "廠商申請", "廠商登入", "核銷"].includes(text.toLowerCase()));
     } catch (error) { return { success: false, message: error.message }; }
   }
-  const existing = await db.prepare(`SELECT qr_token, cover_image_url, cover_image_key, registration_start_at, registration_end_at FROM welfare_activity_events WHERE id = ?`).bind(id).first();
+  const existing = await db.prepare(`SELECT qr_token, cover_image_url, cover_image_key, registration_start_at, registration_end_at, audience_scope FROM welfare_activity_events WHERE id = ?`).bind(id).first();
   let registrationWindow;
   try { registrationWindow = normalizeRegistrationWindow(data, existing); }
   catch (error) { return { success: false, message: error.message }; }
-  const requestedAudience = Array.isArray(data.audience_scope) ? data.audience_scope : Array.isArray(data.audience) ? data.audience : String(data.audience_scope || data.audience || "all").split(",");
-  const audience = [...new Set(requestedAudience.map((v) => String(v || "").trim()).filter((v) => ["all", "visitor", "employee", "manager"].includes(v)))];
-  const audienceScope = JSON.stringify(audience.length ? audience : ["all"]);
+  const requestedScope = data.audience_scope ?? data.audience;
+  const previousScope = existing?.audience_scope;
+  let audienceScope = previousScope || '["all"]';
+  let canManageAudience = false;
+  if (requestedScope != null || Object.hasOwn(data, 'restricted_employee_nos')) {
+    const requestedAudience = Array.isArray(requestedScope) ? requestedScope : String(requestedScope ?? '').split(',');
+    const restricted = requestedAudience.map(value => String(value).trim()).includes('restricted')
+      || isRestrictedActivity(requestedScope) || requestedScope?.mode === 'restricted' || Object.hasOwn(data, 'restricted_employee_nos');
+    if (restricted || isRestrictedActivity(previousScope)) {
+      canManageAudience = await canManageActivityAudience(request, db, env, actor);
+      if (!canManageAudience && (!isRestrictedActivity(previousScope) || !restricted || Object.hasOwn(data, 'restricted_employee_nos'))) {
+        return { success: false, message: '需要活動與員工名冊管理權限才能變更限定對象。' };
+      }
+      if (restricted && canManageAudience) {
+        if (requestedAudience.length !== 1 || requestedAudience[0] !== 'restricted') {
+          return { success: false, message: '限定對象不能和其他可見對象同時使用。' };
+        }
+        try {
+          audienceScope = await validateRestrictedAudience(db, { mode: 'restricted', employee_nos: data.restricted_employee_nos }, previousScope);
+        } catch (error) {
+          return { success: false, message: /^限定|^請|^部分/.test(error.message) ? error.message : '暫時無法核對員工名冊，請稍後再試。' };
+        }
+      } else if (!restricted) {
+        const allowed = [...new Set(requestedAudience.filter(value => ['all', 'visitor', 'employee', 'manager'].includes(value)))];
+        if (!allowed.length) return { success: false, message: '請選擇活動的可見對象。' };
+        audienceScope = JSON.stringify(allowed);
+      }
+    } else {
+      const audience = [...new Set(requestedAudience.map(value => String(value || '').trim())
+        .filter(value => ['all', 'visitor', 'employee', 'manager'].includes(value)))];
+      audienceScope = JSON.stringify(audience.length ? audience : ['all']);
+    }
+  }
   const qrToken = String(data.qr_token || existing?.qr_token || crypto.randomUUID().replace(/-/g, "")).trim();
   const eventMutation = db.prepare(`
     INSERT INTO welfare_activity_events (
@@ -1911,7 +1978,8 @@ async function handleActivityCheckinAdminAction(request, db, env, origin, actor 
       registration_start_at = excluded.registration_start_at,
       registration_end_at = excluded.registration_end_at,
       updated_at = datetime('now', '+8 hours')
-      ${scopedRole?'WHERE '+activityScopeSql(actor,'welfare_activity_events'):''}
+      WHERE welfare_activity_events.audience_scope IS ?
+      ${scopedRole?'AND '+activityScopeSql(actor,'welfare_activity_events'):''}
   `).bind(
     id,
     title,
@@ -1927,7 +1995,8 @@ async function handleActivityCheckinAdminAction(request, db, env, origin, actor 
     hasCover ? String(data.cover_image_url || "").trim() : existing?.cover_image_url || "",
     hasCover ? String(data.cover_image_key || "").trim() : existing?.cover_image_key || "",
     registrationWindow.registration_start_at,
-    registrationWindow.registration_end_at
+    registrationWindow.registration_end_at,
+    previousScope ?? null
   );
   try {
     const mutations=[eventMutation];
@@ -1940,7 +2009,7 @@ async function handleActivityCheckinAdminAction(request, db, env, origin, actor 
     return { success: false, message: "活動設定未儲存，請確認簽到關鍵字沒有重複後再試。" };
   }
   const event = await db.prepare(`SELECT * FROM welfare_activity_events WHERE id = ?`).bind(id).first();
-  return { success: true, message: "活動已儲存。", data: { event: { ...event, checkin_url: activityCheckinLiffUrl(env, origin, event) } } };
+  return { success: true, message: "活動已儲存。", data: { event: { ...event, audience_scope: !canManageAudience && isRestrictedActivity(event.audience_scope) ? restrictedAudienceLabel : event.audience_scope, checkin_url: activityCheckinLiffUrl(env, origin, event) } } };
 }
 
 function isActivityCheckinKeyword(text) {
@@ -1957,7 +2026,9 @@ function isMotherOnlyLineKeyword(text) {
 async function maybeReplyActivityCheckinList(db, env, item, origin = "") {
   if (!item || !item.replyToken || !db) return null;
   const events = await listActivityEvents(db, env, origin || "", "active");
-  const available = events.filter((event) => event.status === "active").slice(0, 10);
+  const employeeNo = item.activitySignatureVerified && item.sourceType === "user" && events.some(event => isRestrictedActivity(event.audience_scope))
+    ? await readActivityEmployeeNo(db, item.LINE_user_id) : null;
+  const available = events.filter(event => !isRestrictedActivity(event.audience_scope) || canRegisterForActivity(event, null, employeeNo)).slice(0, 10);
   if (!available.length) {
     return replyLineMessages(env, item.replyToken, [{ type: "text", text: "目前尚未開放可簽到的活動。" }]);
   }
@@ -1985,13 +2056,22 @@ async function maybeReplyActivityCheckinList(db, env, item, origin = "") {
   return replyLineMessages(env, item.replyToken, [{ type: "flex", altText: "活動簽到", contents: { type: "carousel", contents: bubbles } }]);
 }
 
-async function getActivityCheckinPublic(db, url, env) {
+async function getActivityCheckinPublic(db, url, env, request) {
   await ensureActivityCheckinTables(db);
   const eventId = String(url.searchParams.get("event_id") || "").trim();
   const token = String(url.searchParams.get("token") || "").trim();
   if (!eventId || !token) return { success: false, message: "簽到連結缺少活動資料。" };
   const event = await db.prepare(`SELECT * FROM welfare_activity_events WHERE id = ? AND qr_token = ? AND status = 'active'`).bind(eventId, token).first();
   if (!event) return { success: false, message: "活動不存在、已關閉或 QR 不正確。" };
+  if (isRestrictedActivity(event.audience_scope)) {
+    const token = (request.headers.get('Authorization') || '').match(/^Bearer\s+(.+)$/i)?.[1];
+    const identity = await verifyActivityLineIdentity(env, token);
+    const employeeNo = await readActivityEmployeeNo(db, identity?.lineUserId);
+    if (!canRegisterForActivity(event, null, employeeNo)) {
+      return { success: false, message: '活動不存在、已關閉或 QR 不正確。' };
+    }
+    return { success: true, event: { title: event.title, start_at: event.start_at, location: event.location, description: event.description } };
+  }
   const count = await db.prepare(`SELECT COUNT(*) AS total FROM welfare_activity_checkins WHERE event_id = ?`).bind(eventId).first();
   return { success: true, event: { ...event, checkin_count: Number(count?.total || 0) } };
 }
@@ -2086,12 +2166,32 @@ function buildActivityCheckinAdminHtml() {
     <div class="top"><div><h1>活動簽到管理</h1><div class="hint">自訂活動行事曆、產生簽到 QR、統計出席名單。不連動點數。</div></div><button class="btn" onclick="location.href='/sakura-admin'">返回後台</button></div>
     <section class="stats"><div class="stat"><span>活動總數</span><b id="stEvents">0</b></div><div class="stat"><span>啟用活動</span><b id="stActive">0</b></div><div class="stat"><span>簽到總數</span><b id="stCheckins">0</b></div></section>
     <div class="grid">
-      <section class="panel"><h2>新增 / 編輯活動</h2><div class="body"><form id="eventForm"><input type="hidden" name="id"><div class="field"><label>活動名稱 *</label><input name="title" required placeholder="例：家庭日、社團成果發表"></div><div class="field"><label>活動地點</label><input name="location" placeholder="例：大雅廠活動中心"></div><div class="field"><label>活動說明</label><textarea name="description" placeholder="活動內容、注意事項、集合資訊"></textarea></div><div class="field"><label>可見對象</label><div class="checks"><label><input type="checkbox" name="audience_scope" value="all" checked>全體可看</label><label><input type="checkbox" name="audience_scope" value="visitor">一般訪客</label><label><input type="checkbox" name="audience_scope" value="employee">廠區員工</label><label><input type="checkbox" name="audience_scope" value="manager">公司幹部</label></div></div><div class="field"><label>開始時間</label><input name="start_at" type="datetime-local"></div><div class="field"><label>結束時間</label><input name="end_at" type="datetime-local"></div><div class="field"><label>簽到開始</label><input name="checkin_start_at" type="datetime-local"></div><div class="field"><label>簽到截止</label><input name="checkin_end_at" type="datetime-local"></div><div class="field"><label>狀態</label><select name="status"><option value="active">啟用</option><option value="draft">草稿</option><option value="closed">關閉</option><option value="archived">封存</option></select></div><button class="btn green" type="submit">儲存並產生 QR</button><button class="btn" type="button" id="resetBtn">清空表單</button></form></div></section>
+      <section class="panel"><h2>新增 / 編輯活動</h2><div class="body"><form id="eventForm"><input type="hidden" name="id"><div class="field"><label>活動名稱 *</label><input name="title" required placeholder="例：家庭日、社團成果發表"></div><div class="field"><label>活動地點</label><input name="location" placeholder="例：大雅廠活動中心"></div><div class="field"><label>活動說明</label><textarea name="description" placeholder="活動內容、注意事項、集合資訊"></textarea></div><div class="field"><label>可見對象</label><div class="checks"><label><input type="checkbox" name="audience_scope" value="all" checked>全體可看</label><label><input type="checkbox" name="audience_scope" value="visitor">一般訪客</label><label><input type="checkbox" name="audience_scope" value="employee">廠區員工</label><label><input type="checkbox" name="audience_scope" value="manager">公司幹部</label><label hidden><input id="activityAudienceRestricted" type="checkbox" name="audience_scope" value="restricted">限定對象（手動選人）</label></div><p id="activityAudienceReadOnly" class="hint" hidden>此活動已設定限定對象。可由具員工名冊權限的活動管理員調整。</p><style>
+.audience-people{margin-top:12px;padding:14px;border:1px solid var(--line,#dbe3ee);border-radius:12px}
+.audience-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.audience-filters > div{min-width:0}.audience-filters :is(input,select){width:100%;margin-top:4px}
+.audience-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:12px 0}
+.audience-list{max-height:250px;overflow:auto}
+.audience-list label{display:flex;align-items:center;gap:8px;min-height:40px;padding:5px;border-bottom:1px solid var(--line,#dbe3ee)}
+.audience-people input[type="checkbox"]{width:auto;margin:0}.checks label[hidden]{display:none}
+@media(max-width:600px){.audience-filters{grid-template-columns:1fr}}
+</style><div id="activityAudiencePeople" class="audience-people" hidden>
+  <div class="audience-filters">
+    <div><label for="activityAudienceSearch">姓名或工號</label><input id="activityAudienceSearch" type="search" placeholder="輸入姓名或工號"></div>
+    <div><label for="activityAudienceFactory">廠別</label><select id="activityAudienceFactory"><option value="">全部廠別</option></select></div>
+    <div><label for="activityAudienceDepartment">部門</label><select id="activityAudienceDepartment"><option value="">全部部門</option></select></div>
+  </div>
+  <div class="audience-actions"><button type="button" class="btn" id="activityAudienceSelectAll" disabled>全選篩選結果</button><label><input id="activityAudienceSelected" type="checkbox">查看已選名單</label><strong id="activityAudienceCount" aria-live="polite">已選 0 人</strong></div>
+  <div id="activityAudienceStatus" class="hint" aria-live="polite"></div><button id="activityAudienceRetry" type="button" class="btn" hidden>重試讀取名冊</button>
+  <div id="activityAudienceList" class="audience-list"></div>
+</div></div><div class="field"><label>開始時間</label><input name="start_at" type="datetime-local"></div><div class="field"><label>結束時間</label><input name="end_at" type="datetime-local"></div><div class="field"><label>簽到開始</label><input name="checkin_start_at" type="datetime-local"></div><div class="field"><label>簽到截止</label><input name="checkin_end_at" type="datetime-local"></div><div class="field"><label>狀態</label><select name="status"><option value="active">啟用</option><option value="draft">草稿</option><option value="closed">關閉</option><option value="archived">封存</option></select></div><button class="btn green" type="submit">儲存並產生 QR</button><button class="btn" type="button" id="resetBtn">清空表單</button></form></div></section>
       <section class="panel"><h2>活動列表與出席統計</h2><div class="body"><div id="calendarBox" class="calendar-box"></div><div id="qrPanel" class="qrbox" style="display:none"><img id="qrImg" alt="活動簽到 QR"><div><b id="qrTitle"></b><div class="hint">員工掃描後會開啟 LIFF 簽到頁，完成 LINE 身分核對後寫入出席名單。</div><div id="qrUrl" class="url"></div><button class="btn" id="copyQr" type="button">複製簽到網址</button></div></div></div><table><thead><tr><th>活動</th><th>時間 / 地點</th><th>狀態</th><th>簽到</th></tr></thead><tbody id="eventRows"></tbody></table><h2>出席名單</h2><table><thead><tr><th>姓名</th><th>簽到時間</th><th>LINE</th></tr></thead><tbody id="attendanceRows"></tbody></table></section>
     </div>
   </main><div id="toast" class="toast"></div>
 <script>
-const state={events:[],selected:"",attendance:[],calOffset:0};const $=id=>document.getElementById(id);const esc=v=>String(v??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));function toast(t){$("toast").textContent=t;$("toast").classList.add("show");setTimeout(()=>$("toast").classList.remove("show"),2200)}function short(v){return String(v||"").replace("T"," ").slice(0,16)}function toLocalInput(v){return String(v||"").replace(" ","T").slice(0,16)}function parseAudience(v){try{return Array.isArray(v)?v:JSON.parse(v||'["all"]')}catch(_){return ["all"]}}function audienceText(v){const map={all:"全體",visitor:"訪客",employee:"員工",manager:"幹部"};return parseAudience(v).map(x=>map[x]||x).join("、")||"全體"}function dateOf(v){if(!v)return null;const d=new Date(String(v).replace(" ","T"));return isNaN(d.getTime())?null:d}function ym(d){return d.getFullYear()+" 年 "+String(d.getMonth()+1).padStart(2,"0")+" 月"}function ymd(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}function renderCalendar(rows){const box=$("calendarBox");if(!box)return;let seed=null;for(const e of rows){seed=dateOf(e.start_at);if(seed)break}if(!seed)seed=new Date();const base=new Date(seed.getFullYear(),seed.getMonth()+state.calOffset,1);const start=new Date(base);start.setDate(1-base.getDay());const today=ymd(new Date());let cells="";const dows=["日","一","二","三","四","五","六"];cells+=dows.map(d=>'<div class="cal-dow">'+d+'</div>').join("");for(let i=0;i<42;i++){const d=new Date(start);d.setDate(start.getDate()+i);const key=ymd(d);const dayEvents=rows.filter(e=>{const ed=dateOf(e.start_at);return ed&&ymd(ed)===key});cells+='<div class="cal-day '+(d.getMonth()===base.getMonth()?"":"out")+'"><div class="cal-date '+(key===today?"today":"")+'">'+d.getDate()+'</div>'+dayEvents.map(e=>'<button type="button" class="cal-event '+esc(e.status||"")+'" data-cal-event="'+esc(e.id)+'">'+esc(e.title||"活動")+'</button>').join("")+'</div>'}box.innerHTML='<div class="cal-top"><div class="cal-title">'+ym(base)+'</div><div class="cal-actions"><button type="button" data-cal-nav="prev">上月</button><button type="button" data-cal-nav="today">本月</button><button type="button" data-cal-nav="next">下月</button></div></div><div class="cal-grid">'+cells+'</div><div class="cal-note">點擊活動可載入左側表單編輯；表格仍保留完整 QR 與出席名單。</div>';box.querySelectorAll("[data-cal-nav]").forEach(b=>b.onclick=()=>{const a=b.getAttribute("data-cal-nav");if(a==="prev")state.calOffset-=1;else if(a==="next")state.calOffset+=1;else state.calOffset=0;renderCalendar(state.events)});box.querySelectorAll("[data-cal-event]").forEach(b=>b.onclick=()=>selectEvent(b.getAttribute("data-cal-event")))}async function api(path,opt){const r=await fetch(path,opt||{});const j=await r.json();if(!j.success)throw new Error(j.message||"讀取失敗");return j}async function load(id){const q=id?"?event_id="+encodeURIComponent(id):"";const sep=q?"&":"?";const j=await api("/admin-api/activity-checkin"+q+sep+"ts="+Date.now());state.events=j.events||[];state.selected=j.selected_event_id||state.events[0]?.id||"";state.attendance=j.attendance||[];$("stEvents").textContent=j.summary.event_total||0;$("stActive").textContent=j.summary.active_total||0;$("stCheckins").textContent=j.summary.checkin_total||0;render()}function render(){const rows=state.events;renderCalendar(rows);$("eventRows").innerHTML=rows.length?rows.map(e=>'<tr class="event-row '+(e.id===state.selected?'active':'')+'" data-id="'+esc(e.id)+'"><td><b>'+esc(e.title)+'</b><div class="hint">'+esc(e.id)+'</div></td><td>'+esc(short(e.start_at))+'<div class="hint">'+esc(e.location||"")+'</div><div class="hint">可見：'+esc(audienceText(e.audience_scope))+'</div></td><td><span class="pill '+esc(e.status)+'">'+esc(e.status)+'</span></td><td>'+esc(e.checkin_count||0)+'</td></tr>').join(""):'<tr><td colspan="4" class="empty">尚無活動。</td></tr>';document.querySelectorAll("[data-id]").forEach(tr=>tr.onclick=()=>selectEvent(tr.dataset.id));$("attendanceRows").innerHTML=state.attendance.length?state.attendance.map(a=>'<tr><td>'+esc(a.display_name||"LINE 使用者")+'</td><td>'+esc(a.checked_at||"")+'</td><td>'+esc(a.line_user_id||"")+'</td></tr>').join(""):'<tr><td colspan="3" class="empty">尚無簽到紀錄。</td></tr>';const e=rows.find(x=>x.id===state.selected);if(e){$("qrPanel").style.display="grid";$("qrTitle").textContent=e.title;$("qrUrl").textContent=e.checkin_url;$("qrImg").src="https://api.qrserver.com/v1/create-qr-code/?size=360x360&data="+encodeURIComponent(e.checkin_url);}else{$("qrPanel").style.display="none";}}function fill(e){const f=$("eventForm");if(f.elements.namedItem("checkin_keyword"))f.elements.namedItem("checkin_keyword").value=e.checkin_keyword||"";f.id.value=e.id||"";f.title.value=e.title||"";f.location.value=e.location||"";f.description.value=e.description||"";f.start_at.value=toLocalInput(e.start_at);f.end_at.value=toLocalInput(e.end_at);f.checkin_start_at.value=toLocalInput(e.checkin_start_at);f.checkin_end_at.value=toLocalInput(e.checkin_end_at);f.status.value=e.status||"active";const aud=parseAudience(e.audience_scope);f.querySelectorAll("input[name=audience_scope]").forEach(cb=>{cb.checked=aud.includes(cb.value)||(cb.value==="all"&&!aud.length)});}async function selectEvent(id){state.selected=id;const e=state.events.find(x=>x.id===id);if(e)fill(e);await load(id)}$("eventForm").onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.target));data.audience_scope=[...e.target.querySelectorAll("input[name=audience_scope]:checked")].map(cb=>cb.value);const j=await api("/admin-api/activity-checkin",{method:"POST",headers:{"content-type":"application/json",...(window.activityCover?await window.activityCover.headers():{})},body:JSON.stringify({action:"save_event",data})});toast(j.message||"已儲存");await load(j.data?.event?.id||data.id);return j};$("resetBtn").onclick=()=>{$("eventForm").reset();$("eventForm").id.value=""};$("copyQr").onclick=async()=>{await navigator.clipboard.writeText($("qrUrl").textContent||"");toast("已複製簽到網址")};load().catch(e=>toast(e.message));
+${installActivityAudiencePicker}
+const audiencePicker = installActivityAudiencePicker(document.getElementById("eventForm"));
+const state={events:[],selected:"",attendance:[],calOffset:0};const $=id=>document.getElementById(id);const esc=v=>String(v??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));function toast(t){$("toast").textContent=t;$("toast").classList.add("show");setTimeout(()=>$("toast").classList.remove("show"),2200)}function short(v){return String(v||"").replace("T"," ").slice(0,16)}function toLocalInput(v){return String(v||"").replace(" ","T").slice(0,16)}function parseAudience(v){try{return Array.isArray(v)?v:JSON.parse(v||'["all"]')}catch(_){return ["all"]}}function audienceModes(v){const aud=parseAudience(v);return aud?.mode==="restricted"?["restricted"]:Array.isArray(aud)?aud:[]}function audienceText(v){const map={all:"全體",visitor:"訪客",employee:"員工",manager:"幹部",restricted:"限定對象"};return audienceModes(v).map(x=>map[x]||x).join("、")||"全體"}function dateOf(v){if(!v)return null;const d=new Date(String(v).replace(" ","T"));return isNaN(d.getTime())?null:d}function ym(d){return d.getFullYear()+" 年 "+String(d.getMonth()+1).padStart(2,"0")+" 月"}function ymd(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}function renderCalendar(rows){const box=$("calendarBox");if(!box)return;let seed=null;for(const e of rows){seed=dateOf(e.start_at);if(seed)break}if(!seed)seed=new Date();const base=new Date(seed.getFullYear(),seed.getMonth()+state.calOffset,1);const start=new Date(base);start.setDate(1-base.getDay());const today=ymd(new Date());let cells="";const dows=["日","一","二","三","四","五","六"];cells+=dows.map(d=>'<div class="cal-dow">'+d+'</div>').join("");for(let i=0;i<42;i++){const d=new Date(start);d.setDate(start.getDate()+i);const key=ymd(d);const dayEvents=rows.filter(e=>{const ed=dateOf(e.start_at);return ed&&ymd(ed)===key});cells+='<div class="cal-day '+(d.getMonth()===base.getMonth()?"":"out")+'"><div class="cal-date '+(key===today?"today":"")+'">'+d.getDate()+'</div>'+dayEvents.map(e=>'<button type="button" class="cal-event '+esc(e.status||"")+'" data-cal-event="'+esc(e.id)+'">'+esc(e.title||"活動")+'</button>').join("")+'</div>'}box.innerHTML='<div class="cal-top"><div class="cal-title">'+ym(base)+'</div><div class="cal-actions"><button type="button" data-cal-nav="prev">上月</button><button type="button" data-cal-nav="today">本月</button><button type="button" data-cal-nav="next">下月</button></div></div><div class="cal-grid">'+cells+'</div><div class="cal-note">點擊活動可載入左側表單編輯；表格仍保留完整 QR 與出席名單。</div>';box.querySelectorAll("[data-cal-nav]").forEach(b=>b.onclick=()=>{const a=b.getAttribute("data-cal-nav");if(a==="prev")state.calOffset-=1;else if(a==="next")state.calOffset+=1;else state.calOffset=0;renderCalendar(state.events)});box.querySelectorAll("[data-cal-event]").forEach(b=>b.onclick=()=>selectEvent(b.getAttribute("data-cal-event")))}async function api(path,opt){const r=await fetch(path,opt||{});const j=await r.json();if(!j.success)throw new Error(j.message||"讀取失敗");return j}async function load(id){const q=id?"?event_id="+encodeURIComponent(id):"";const sep=q?"&":"?";const j=await api("/admin-api/activity-checkin"+q+sep+"ts="+Date.now());audiencePicker.configure(j.can_manage_audience);state.events=j.events||[];state.selected=j.selected_event_id||state.events[0]?.id||"";state.attendance=j.attendance||[];$("stEvents").textContent=j.summary.event_total||0;$("stActive").textContent=j.summary.active_total||0;$("stCheckins").textContent=j.summary.checkin_total||0;render()}function render(){const rows=state.events;renderCalendar(rows);$("eventRows").innerHTML=rows.length?rows.map(e=>'<tr class="event-row '+(e.id===state.selected?'active':'')+'" data-id="'+esc(e.id)+'"><td><b>'+esc(e.title)+'</b><div class="hint">'+esc(e.id)+'</div></td><td>'+esc(short(e.start_at))+'<div class="hint">'+esc(e.location||"")+'</div><div class="hint">可見：'+esc(audienceText(e.audience_scope))+'</div></td><td><span class="pill '+esc(e.status)+'">'+esc(e.status)+'</span></td><td>'+esc(e.checkin_count||0)+'</td></tr>').join(""):'<tr><td colspan="4" class="empty">尚無活動。</td></tr>';document.querySelectorAll("[data-id]").forEach(tr=>tr.onclick=()=>selectEvent(tr.dataset.id));$("attendanceRows").innerHTML=state.attendance.length?state.attendance.map(a=>'<tr><td>'+esc(a.display_name||"LINE 使用者")+'</td><td>'+esc(a.checked_at||"")+'</td><td>'+esc(a.line_user_id||"")+'</td></tr>').join(""):'<tr><td colspan="3" class="empty">尚無簽到紀錄。</td></tr>';const e=rows.find(x=>x.id===state.selected);if(e){$("qrPanel").style.display="grid";$("qrTitle").textContent=e.title;$("qrUrl").textContent=e.checkin_url;$("qrImg").src="https://api.qrserver.com/v1/create-qr-code/?size=360x360&data="+encodeURIComponent(e.checkin_url);}else{$("qrPanel").style.display="none";}}function fill(e){const f=$("eventForm");if(f.elements.namedItem("checkin_keyword"))f.elements.namedItem("checkin_keyword").value=e.checkin_keyword||"";f.id.value=e.id||"";f.title.value=e.title||"";f.location.value=e.location||"";f.description.value=e.description||"";f.start_at.value=toLocalInput(e.start_at);f.end_at.value=toLocalInput(e.end_at);f.checkin_start_at.value=toLocalInput(e.checkin_start_at);f.checkin_end_at.value=toLocalInput(e.checkin_end_at);f.status.value=e.status||"active";const aud=audienceModes(e.audience_scope);f.querySelectorAll("input[name=audience_scope]").forEach(cb=>{cb.checked=aud.includes(cb.value)||(cb.value==="all"&&!aud.length)});audiencePicker.fill(parseAudience(e.audience_scope));}async function selectEvent(id){state.selected=id;const e=state.events.find(x=>x.id===id);if(e)fill(e);await load(id)}$("eventForm").onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.target));data.audience_scope=[...e.target.querySelectorAll("input[name=audience_scope]:checked")].map(cb=>cb.value);audiencePicker.append(data);const j=await api("/admin-api/activity-checkin",{method:"POST",headers:{"content-type":"application/json",...(window.activityCover?await window.activityCover.headers():{})},body:JSON.stringify({action:"save_event",data})});toast(j.message||"已儲存");await load(j.data?.event?.id||data.id);return j};$("resetBtn").onclick=()=>{$("eventForm").reset();$("eventForm").id.value="";audiencePicker.fill(null)};$("copyQr").onclick=async()=>{await navigator.clipboard.writeText($("qrUrl").textContent||"");toast("已複製簽到網址")};load().catch(e=>toast(e.message));
 </script></body></html>`;
 }
 
@@ -2107,7 +2207,7 @@ function buildActivityCheckinHtml() {
 </head>
 <body><main class="app"><div class="card"><div class="logo">櫻</div><h1>活動簽到</h1><div class="muted">請使用 LINE 開啟本頁。系統只做活動出席記錄，不會贈點。</div><div id="event" class="event">讀取活動中...</div><div id="profile" class="profile" style="display:none"></div><div id="countPanel" hidden style="margin-top:16px"><label for="arrivalCount" style="display:block;font-weight:700">實到人數（包含本人）</label><div id="registeredCount" class="muted"></div><input id="arrivalCount" type="number" inputmode="numeric" min="1" step="1" style="width:100%;min-height:48px;font:inherit;padding:10px;border:1px solid #cbd5e1;border-radius:10px"></div><button id="checkBtn" class="btn" type="button" disabled>確認簽到</button><div id="status" class="status">正在確認 LINE 身分...</div></div></main>
 <script>
-const LIFF_ID="__SAKURA_LIFF_ID__";const qs=new URLSearchParams(location.search);const eventId=qs.get("event_id")||"";const token=qs.get("token")||"";let profile=null,idToken="";const $=id=>document.getElementById(id);const esc=v=>String(v??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));function setStatus(text,cls=""){const el=$("status");el.className="status "+cls;el.innerHTML=text}async function api(path,opt){const r=await fetch(path,opt||{});const j=await r.json();if(!j.success)throw new Error(j.message||"操作失敗");return j}async function init(){try{const j=await api("/api/activity-checkin?event_id="+encodeURIComponent(eventId)+"&token="+encodeURIComponent(token)+"&ts="+Date.now());const e=j.event;$("event").innerHTML="<b>"+esc(e.title)+"</b><div class='muted'>"+esc([e.start_at,e.location].filter(Boolean).join("｜"))+"</div><div class='muted'>"+esc(e.description||"")+"</div>";if(!window.liff)throw new Error("LIFF SDK 尚未載入，請從 LINE 開啟。");await liff.init({liffId:LIFF_ID});if(!liff.isLoggedIn()){liff.login({redirectUri:location.href});return;}profile=await liff.getProfile();try{idToken=liff.getIDToken()||""}catch(_){idToken=""}$("profile").style.display="flex";$("profile").innerHTML=(profile.pictureUrl?"<img class='avatar' src='"+esc(profile.pictureUrl)+"'>":"<div class='avatar'></div>")+"<div><b>"+esc(profile.displayName||"LINE 使用者")+"</b><div class='muted'>身分已確認</div></div>";const pre=await api("/api/activity-checkin",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"preview",event_id:eventId,token,id_token:idToken})});if(pre.code==="already_checked_in"){const n=pre.data?.attendance_count;setStatus("<b>已完成簽到，不會重複核銷。</b>"+(n!=null?"<br>實到人數："+esc(n)+" 人":"")+"<br>時間："+esc(pre.data?.checked_at||""),"ok");$("checkBtn").textContent="已完成簽到";return;}const total=pre.data?.registered_count;if(total!=null){$("countPanel").hidden=false;$("registeredCount").textContent="報名人數："+total+" 人，請依實際到場人數調整。";$("arrivalCount").value=String(total);$("arrivalCount").max=String(total);}$("checkBtn").disabled=false;setStatus("請核對資料後按下確認簽到。")}catch(e){$("checkBtn").disabled=true;setStatus(esc(e.message),"bad")}}async function checkin(){const btn=$("checkBtn");btn.disabled=true;btn.textContent="簽到中...";try{const j=await api("/api/activity-checkin",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"confirm",event_id:eventId,token,id_token:idToken,...(!$("countPanel").hidden?{attendance_count:Number($("arrivalCount").value)}:{})})});setStatus("<b>"+esc(j.message||"簽到完成")+"</b><br>姓名："+esc(j.data&&j.data.display_name||profile&&profile.displayName||"LINE 使用者")+(j.data&&j.data.attendance_count!=null?"<br>實到人數："+esc(j.data.attendance_count)+" 人":"")+"<br>時間："+esc(j.data&&j.data.checked_at||""),"ok");$("arrivalCount").disabled=true;btn.textContent="已完成簽到"}catch(e){btn.disabled=false;btn.textContent="確認簽到";setStatus(esc(e.message),"bad")}}$("checkBtn").onclick=checkin;init();
+const LIFF_ID="__SAKURA_LIFF_ID__";const qs=new URLSearchParams(location.search);const eventId=qs.get("event_id")||"";const token=qs.get("token")||"";let profile=null,idToken="";const $=id=>document.getElementById(id);const esc=v=>String(v??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));function setStatus(text,cls=""){const el=$("status");el.className="status "+cls;el.innerHTML=text}async function api(path,opt){const r=await fetch(path,opt||{});const j=await r.json();if(!j.success)throw new Error(j.message||"操作失敗");return j}async function init(){try{if(!window.liff)throw new Error("LIFF SDK 尚未載入，請從 LINE 開啟。");await liff.init({liffId:LIFF_ID});if(!liff.isLoggedIn()){liff.login({redirectUri:location.href});return;}profile=await liff.getProfile();try{idToken=liff.getIDToken()||""}catch(_){idToken=""}const j=await api("/api/activity-checkin?event_id="+encodeURIComponent(eventId)+"&token="+encodeURIComponent(token)+"&ts="+Date.now(),{headers:{Authorization:"Bearer "+idToken}});const e=j.event;$("event").innerHTML="<b>"+esc(e.title)+"</b><div class='muted'>"+esc([e.start_at,e.location].filter(Boolean).join("｜"))+"</div><div class='muted'>"+esc(e.description||"")+"</div>";$("profile").style.display="flex";$("profile").innerHTML=(profile.pictureUrl?"<img class='avatar' src='"+esc(profile.pictureUrl)+"'>":"<div class='avatar'></div>")+"<div><b>"+esc(profile.displayName||"LINE 使用者")+"</b><div class='muted'>身分已確認</div></div>";const pre=await api("/api/activity-checkin",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"preview",event_id:eventId,token,id_token:idToken})});if(pre.code==="already_checked_in"){const n=pre.data?.attendance_count;setStatus("<b>已完成簽到，不會重複核銷。</b>"+(n!=null?"<br>實到人數："+esc(n)+" 人":"")+"<br>時間："+esc(pre.data?.checked_at||""),"ok");$("checkBtn").textContent="已完成簽到";return;}const total=pre.data?.registered_count;if(total!=null){$("countPanel").hidden=false;$("registeredCount").textContent="報名人數："+total+" 人，請依實際到場人數調整。";$("arrivalCount").value=String(total);$("arrivalCount").max=String(total);}$("checkBtn").disabled=false;setStatus("請核對資料後按下確認簽到。")}catch(e){$("checkBtn").disabled=true;setStatus(esc(e.message),"bad")}}async function checkin(){const btn=$("checkBtn");btn.disabled=true;btn.textContent="簽到中...";try{const j=await api("/api/activity-checkin",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"confirm",event_id:eventId,token,id_token:idToken,...(!$("countPanel").hidden?{attendance_count:Number($("arrivalCount").value)}:{})})});setStatus("<b>"+esc(j.message||"簽到完成")+"</b><br>姓名："+esc(j.data&&j.data.display_name||profile&&profile.displayName||"LINE 使用者")+(j.data&&j.data.attendance_count!=null?"<br>實到人數："+esc(j.data.attendance_count)+" 人":"")+"<br>時間："+esc(j.data&&j.data.checked_at||""),"ok");$("arrivalCount").disabled=true;btn.textContent="已完成簽到"}catch(e){btn.disabled=false;btn.textContent="確認簽到";setStatus(esc(e.message),"bad")}}$("checkBtn").onclick=checkin;init();
 </script></body></html>`;
 }
 function buildLiffLandingHtml(targetPath) {
@@ -2247,7 +2347,7 @@ const memberRedemptionsHtml = `<!doctype html>
     function fmtDate(v){ const d = new Date(String(v || "").replace(" ", "T") + (String(v || "").includes("Z") ? "" : "Z")); return isNaN(d.getTime()) ? String(v || "") : d.toLocaleString("zh-TW", { hour12:false }); }
     function shortDate(v){ const s=fmtDate(v); return s ? s.slice(5,16) : "-"; }
     function parseAudience(v){ try{return Array.isArray(v)?v:JSON.parse(v||'["all"]');}catch(_){return ["all"];} }
-    function audienceText(v){ const map={all:"全體可看",visitor:"一般訪客",employee:"廠區員工",manager:"公司幹部"}; return parseAudience(v).map(x=>map[x]||x); }
+    function audienceText(v){ const map={all:"全體可看",visitor:"一般訪客",employee:"廠區員工",manager:"公司幹部",restricted:"限定對象"}; return parseAudience(v).map(x=>map[x]||x); }
     async function ensureIdentity(){
       if (qs.get("demo") === "1") { lineUserId = lineUserId || "U_DEMO_EMPLOYEE"; displayName = "示範員工"; return true; }
       if (!SAKURA_LIFF_ID || !window.liff) throw new Error("請從 LINE LIFF 入口開啟，才能查詢本人紀錄。");
@@ -11175,7 +11275,7 @@ async function getMemberAppDashboard(db, url) {
 }
 
 
-async function getMemberRedemptions(db, url, env = null) {
+async function getMemberRedemptions(db, url, env = null, verified = false) {
   const lineUserId = String(url.searchParams.get("line_user_id") || url.searchParams.get("uid") || "").trim();
   if (!lineUserId) return { success: false, message: "缺少 LINE User ID，請從 LINE LIFF 入口開啟。" };
   await ensureActivityCheckinTables(db);
@@ -11208,11 +11308,12 @@ async function getMemberRedemptions(db, url, env = null) {
     ORDER BY r.redeemed_at DESC
     LIMIT 200
   `).bind(lineUserId, rangeExpr).all();
+  const historyVisibility = verified ? "" : "AND substr(ltrim(COALESCE(e.audience_scope,'')),1,1)<>'{'";
   const activitySummary = await db.prepare(`
     SELECT COUNT(*) AS total_count,
            MAX(checked_at) AS latest_checked_at
-    FROM welfare_activity_checkins
-    WHERE line_user_id = ?
+    FROM welfare_activity_checkins c LEFT JOIN welfare_activity_events e ON e.id=c.event_id
+    WHERE c.line_user_id = ? ${historyVisibility}
       AND datetime(checked_at) >= datetime('now', ?)
   `).bind(lineUserId, rangeExpr).first();
   const activities = await db.prepare(`
@@ -11220,7 +11321,7 @@ async function getMemberRedemptions(db, url, env = null) {
            e.title, e.location, e.start_at, e.end_at, e.description, e.audience_scope
     FROM welfare_activity_checkins c
     LEFT JOIN welfare_activity_events e ON e.id = c.event_id
-    WHERE c.line_user_id = ?
+    WHERE c.line_user_id = ? ${historyVisibility}
       AND datetime(c.checked_at) >= datetime('now', ?)
     ORDER BY c.checked_at DESC
     LIMIT 200
@@ -11233,13 +11334,17 @@ async function getMemberRedemptions(db, url, env = null) {
     LIMIT 200
   `).all();
   const memberAudience = memberType === "employee" ? "employee" : memberType === "admin" || memberType === "manager" || memberType === "committee" ? "manager" : "visitor";
+  const employeeNo = verified && visibleRows.results?.some(row => isRestrictedActivity(row.audience_scope))
+    ? await readActivityEmployeeNo(db, lineUserId) : null;
   const canSeeActivity = (row) => {
+    if (isRestrictedActivity(row.audience_scope)) return canRegisterForActivity(row, member, employeeNo);
     let audience = ["all"];
     try { audience = JSON.parse(row.audience_scope || '["all"]'); } catch (_) { audience = ["all"]; }
     if (!Array.isArray(audience) || !audience.length) audience = ["all"];
     return audience.includes("all") || audience.includes(memberAudience);
   };
-  const visibleEvents = (visibleRows.results || []).filter(canSeeActivity).map(normalizeNumericRow);
+  const redactAudience = row => normalizeNumericRow(isRestrictedActivity(row.audience_scope) ? { ...row, audience_scope: restrictedAudienceLabel } : row);
+  const visibleEvents = (visibleRows.results || []).filter(canSeeActivity).map(redactAudience);
   return {
     success: true,
     data: {
@@ -11254,7 +11359,7 @@ async function getMemberRedemptions(db, url, env = null) {
       summary: normalizeNumericRow(summary || {}),
       rows: (rows.results || []).map(normalizeNumericRow),
       activity_summary: normalizeNumericRow(activitySummary || {}),
-      activities: (activities.results || []).map(normalizeNumericRow),
+      activities: (activities.results || []).map(redactAudience),
       visible_events: visibleEvents,
       member_audience: memberAudience,
     },

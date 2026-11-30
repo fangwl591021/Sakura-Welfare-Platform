@@ -1,6 +1,11 @@
+import { isRestrictedActivity, restrictedAudienceLabel } from "../activity-audience.js";
 import {
   saveWorkspaceActivity,
 } from "./activity-writer.js";
+
+function workspaceEvent(event) {
+  return isRestrictedActivity(event?.audience_scope) ? { ...event, audience_scope: restrictedAudienceLabel } : event;
+}
 
 function normalizeString(value) {
   return String(value || "").trim();
@@ -408,7 +413,7 @@ async function handleActivityList({
     return {
       success: true,
       data: {
-        activities: result.results || [],
+        activities: (result.results || []).map(workspaceEvent),
       },
     };
   } catch (error) {
@@ -472,7 +477,7 @@ async function handleActivityGet({
     return {
       success: true,
       data: {
-        event,
+        event: workspaceEvent(event),
       },
     };
   } catch (error) {
@@ -583,7 +588,7 @@ async function handleActivityUpdate({
     success: true,
     message: "\u6d3b\u52d5\u5df2\u66f4\u65b0\u3002",
     data: {
-      event: result.event,
+      event: workspaceEvent(result.event),
     },
   };
 }
@@ -750,7 +755,7 @@ async function handleActivityCreate({
     success: true,
     message: "員工活動建立成功。",
     data: {
-      event: result.event,
+      event: workspaceEvent(result.event),
       createdBy: {
         id: authorization.user?.id || "",
         username:
