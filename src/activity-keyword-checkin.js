@@ -26,7 +26,7 @@ export async function attachActivityKeywords(db, events) {
   let rows;
   try {
     rows = await db.prepare(`SELECT id, keyword, active, action_type, metadata_json FROM line_keyword_rules
-      WHERE id IN (${events.map(() => "?").join(",")})`).bind(...events.map(event => ruleId(event.id))).all();
+      WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(events.map(event => ruleId(event.id)))).all();
   } catch (error) {
     if (!String(error.message).includes("no such table: line_keyword_rules")) throw error;
     return events.map(event => ({ ...event, checkin_keyword: "" }));

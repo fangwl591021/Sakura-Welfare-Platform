@@ -183,6 +183,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
   const { node, renderForm } = widgets();
   const $af = id => document.getElementById(id);
   const section = $af("af-section"), select = $af("af-event"), form = $af("af-editor");
+  let pendingEventId = new URLSearchParams(location.search).get("event_id") || "";
   let eventId = "", revision = 0, schema = { version: 1, fields: [], rules: [] };
   let dirty = false, busy = false, sequence = 0, ready = false;
   let rosterSequence = 0;
@@ -279,6 +280,8 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
   };
   function draw() {
     const fields = $af("af-fields"); fields.replaceChildren();
+    const copied = state.events.some(event => event.id === eventId && event.copied_draft);
+    form.classList.toggle("af-copy-fields", copied && revision === 1);
     schema.fields.forEach((field, i) => {
       const row = node("fieldset", null, { class: "af-field-editor" });
       row.append(node("legend", "欄位 " + (i + 1)));
@@ -628,7 +631,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
   window.addEventListener("beforeunload", event => { if (dirty) { event.preventDefault(); event.returnValue = ""; } });
   function resumeActivity(){
     if(busy)return;
-    window.load(state.selected).then(() => {
+    window.load(pendingEventId || state.selected).then(() => {
       if (eventId && dirty) loadForm(eventId, { preserveDraft: true });
     }).catch(() => {});
   }
@@ -653,6 +656,22 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
   const originalRender = window.render;
   window.render = function () { originalRender(); syncEvents(); };
   window.activityCover = installCover(headers);
+  const eventForm = $af("eventForm"), copyNotice = $af("af-copy-notice");
+  const fillEvent = window.fill;
+  window.fill = event => {
+    fillEvent(event);
+    eventForm.classList.toggle("af-copied-draft", Boolean(event.copied_draft));
+    copyNotice.hidden = !event.copied_draft;
+    for (const key of ["title", "description", "location"]) {
+      const field = eventForm.elements.namedItem(key);
+      field.classList.toggle("af-copied-value", Boolean(event.copied_draft && field.value.trim()));
+    }
+  };
+  eventForm.addEventListener("reset", () => {
+    eventForm.classList.remove("af-copied-draft");
+    copyNotice.hidden = true;
+    eventForm.querySelectorAll(".af-copied-value").forEach(field => field.classList.remove("af-copied-value"));
+  });
   const originalApi = window.api, originalLoad = window.load;
   window.api = async (path, options = {}) => {
     const result = await originalApi(path, {
@@ -663,6 +682,9 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     return result;
   };
   window.load = async id => {
+    const targetId = id || pendingEventId;
+    const submitActivity = eventForm.querySelector("button[type=submit]");
+    if (pendingEventId) submitActivity.disabled = true;
     const notice = $af("af-dashboard-notice");
     resetRoster("正在載入報名名單...");
     notice.hidden = false;
@@ -671,7 +693,13 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     $af("af-dashboard-retry").disabled = true;
     for (const key of ["stEvents", "stActive", "stCheckins"]) $af(key).textContent = "—";
     try {
-      const result = await originalLoad(id);
+      const result = await originalLoad(targetId);
+      if (pendingEventId && targetId === pendingEventId) {
+        const row = state.events.find(event => event.id === pendingEventId);
+        if (!row) throw new Error("找不到指定的活動草稿，請從活動列表總覽重新開啟。");
+        window.fill(row);
+      }
+      if (pendingEventId) { pendingEventId = ""; submitActivity.disabled = false; }
       notice.hidden = true;
       return result;
     } catch (error) {
@@ -682,7 +710,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
       throw error;
     } finally { $af("af-dashboard-retry").disabled = false; }
   };
-  $af("af-dashboard-retry").onclick = () => window.load(state.selected).catch(() => {});
+  $af("af-dashboard-retry").onclick = () => window.load(pendingEventId || state.selected).catch(() => {});
   installImport(headers, window.activityCover);
   installLottery?.(headers, () => (state.events || []).find(event => event.id === state.selected));
   section.hidden = false; draw(); syncEvents();
@@ -841,6 +869,11 @@ const installActivityRegistration = String.raw`function installActivityRegistrat
 }`;
 
 const styles = `<style>
+#af-copy-notice{color:#1556a3;margin:0 0 12px}
+#eventForm .af-copied-value,#eventForm.af-copied-draft .checks label:has(input:checked),
+#eventForm.af-copied-draft .audience-list label:has(input:checked),
+#af-editor.af-copy-fields #af-fields :is(input:not([type=checkbox]),textarea,select),
+#af-editor.af-copy-fields #af-rules :is(input:not([type=checkbox]),textarea,select){color:#1556a3}
 .af-window{grid-column:1/-1;border-bottom:1px solid #dbe3ee;padding:12px 0;margin-bottom:12px;min-width:0}.af-window h3{font-size:16px;margin:0 0 12px}.af-window label{display:block;margin:12px 0 6px}.af-window input{display:block;width:100%;min-width:0;min-height:42px;padding:8px 10px;box-sizing:border-box;border:1px solid #cad5df;border-radius:6px;background:#fff;color:#17212b;font:inherit}
 #af-dashboard-notice{margin:16px 0;padding:12px 16px;border:1px solid #e9b782;background:#fff8ed;color:#704114;line-height:1.6;display:flex;flex-wrap:wrap;gap:12px;align-items:center}#af-dashboard-notice a{color:#8e2343}
 .af-event-list{border-top:1px solid #cbd9e8;border-bottom:1px solid #cbd9e8}.af-event-list>summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 18px;min-height:64px;box-sizing:border-box;border-left:4px solid #c8103d;background:#f0f6fc;color:#172d43;line-height:1.5;list-style:none}.af-event-list>summary::-webkit-details-marker{display:none}.af-event-list>summary:hover{background:#e5eff9}.af-event-list>summary:focus-visible{outline:2px solid #1661ab;outline-offset:-3px}.af-list-title{font-size:18px;font-weight:700}.af-list-action{display:flex;align-items:center;gap:12px;flex-shrink:0;color:#155a91;font-size:14px;font-weight:600}.af-list-chevron{width:9px;height:9px;box-sizing:border-box;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(45deg);margin-right:3px}.af-event-list[open] .af-list-chevron{transform:translateY(2px) rotate(225deg)}.af-event-list .af-list-close,.af-event-list[open] .af-list-open{display:none}.af-event-list[open] .af-list-close{display:inline}.af-event-list-scroll{max-height:420px;overflow:auto}.af-event-list-scroll table{margin:0}@media(max-width:480px){.af-event-list>summary{padding:14px 12px;gap:12px}.af-list-title{font-size:16px}}
@@ -885,9 +918,9 @@ export function decorateActivityAdminHtml(html) {
     <label><input id="af-confirm" type="checkbox">我已確認欄位、年齡分組及人數驗證</label><button id="af-save" type="submit" class="af-primary" disabled>確認儲存報名欄位</button></fieldset><div id="af-status" role="status" aria-live="polite"></div></form></section>`;
   return decorateActivityTutorialHtml(decorateActivityQrWorkspace(html.replace("</head>", styles + activityImportStyles + activityCoverStyles + activityEditorSectionStyles + activityLotteryStyles + '<script id="af-line-sdk" async src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script></head>')
     .replace('<section class="stats">', '<div id="af-dashboard-notice" role="status" aria-live="polite"><span id="af-dashboard-message">正在載入活動...</span><a href="/sakura-admin?reauth=1" target="_blank" rel="noopener">管理員登入</a><button id="af-dashboard-retry" class="btn" type="button">重新載入</button></div><section class="stats">')
-    .replace('load().catch(e=>toast(e.message));', 'window.addEventListener("DOMContentLoaded",async()=>{try{const requested=new URLSearchParams(location.search).get("event_id");await load(requested);const target=requested&&state.events.find(event=>event.id===requested);if(target)fill(target);}catch(e){toast(e.message)}},{once:true});')
+    .replace('load().catch(e=>toast(e.message));', 'window.addEventListener("DOMContentLoaded",()=>{window.load(undefined).catch(e=>toast(e.message));},{once:true});')
     .replace('if(!j.success)throw new Error(j.message||"讀取失敗");return j}', 'if(!r.ok||!j.success){const error=new Error(j.message||"讀取失敗");error.auth=[401,403].includes(r.status);throw error;}return j}')
-    .replace('<form id="eventForm">', activityImportPanel + '<form id="eventForm">' + registrationWindowPanel + activityCoverPanel + activityKeywordPanel)
+    .replace('<form id="eventForm">', activityImportPanel + '<form id="eventForm"><p id="af-copy-notice" hidden>藍字標示這份草稿沿用的欄位。</p>' + registrationWindowPanel + activityCoverPanel + activityKeywordPanel)
     .replace('function fill(e){', 'function fill(e){for(const key of ["registration_start_at","registration_end_at"]){document.getElementById(key).value=toLocalInput(e[key]);}')
     .replace('<div id="qrPanel"', registrationPanel + '<div id="qrPanel"')
     .replace(/<table><thead><tr><th>活動<\/th>[\s\S]*?<tbody id="eventRows"><\/tbody><\/table>/, table => '<details id="af-event-list" class="af-event-list"><summary><span class="af-list-title">活動清單</span><span class="af-list-action"><span class="af-list-open">展開清單</span><span class="af-list-close">收合清單</span><span class="af-list-chevron" aria-hidden="true"></span></span></summary><div class="af-event-list-scroll">' + table + '</div></details>')

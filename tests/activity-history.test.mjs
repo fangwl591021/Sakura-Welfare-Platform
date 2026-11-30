@@ -36,13 +36,26 @@ function fixture(t) {
     INSERT INTO welfare_activity_forms VALUES ('old',1,'{"fields":["old"]}','admin','2001-01-01'),('old',2,'{"fields":["latest"]}','admin','2001-02-01');
     CREATE TABLE welfare_activity_registrations(id,event_id);
     INSERT INTO welfare_activity_registrations VALUES ('registration','old');
-    CREATE TABLE welfare_activity_checkins(id,event_id);
-    INSERT INTO welfare_activity_checkins VALUES ('checkin','old');
+    CREATE TABLE welfare_activity_checkins(id,event_id,checked_at DEFAULT '',raw_payload DEFAULT '');
+    INSERT INTO welfare_activity_checkins(id,event_id) VALUES ('checkin','old');
+    CREATE TABLE line_keyword_rules(id,keyword,active,action_type,metadata_json);
+    CREATE TABLE admin_users(id,username,display_name,role,business_units,active,line_user_id DEFAULT '');
+    CREATE TABLE admin_sessions(token,user_id,expires_at);
+    INSERT INTO admin_users(id,username,display_name,role,business_units,active) VALUES('admin','fixture','fixture','admin','*',1);
+    INSERT INTO admin_sessions VALUES('fixture','admin','2099-01-01T00:00:00.000Z');
     CREATE TABLE welfare_activity_lotteries(event_id);
     INSERT INTO welfare_activity_lotteries VALUES ('old');
   `);
   function prepare(sql,args=[]) {
-    return {bind:(...values)=>prepare(sql,values),all:()=>({results:sqlite.prepare(sql).all(...args)}),run:()=>sqlite.prepare(sql).run(...args)};
+    return {
+      bind(...values) {
+        assert.ok(values.length <= 100, 'D1 caps a statement at 100 bound parameters');
+        return prepare(sql,values);
+      },
+      first:()=>sqlite.prepare(sql).get(...args) || null,
+      all:()=>({results:sqlite.prepare(sql).all(...args)}),
+      run:()=>sqlite.prepare(sql).run(...args)
+    };
   }
   const db={prepare,batch(stmts){
     sqlite.exec('BEGIN');
@@ -56,7 +69,7 @@ function fixture(t) {
   const post=(action,id,request_id,actor='admin:fixture')=>handleActivityHistory(new Request('https://isolated.test'+path,{
     method:'POST',body:JSON.stringify({action,data:{id,request_id}})
   }),db,actor);
-  return {sqlite,
+  return {sqlite,db,
     list:(query='',actor='admin:fixture')=>handleActivityHistory(new Request('https://isolated.test'+path+query),db,actor),
     post,copy:(...args)=>post('copy_event',...args)};
 }
@@ -115,6 +128,30 @@ test('copies content and latest form once into a separate draft with blank dates
   assert.deepEqual(JSON.parse(link.content_json),{club_id:'club-one',kind:'club',mode:'free'});
 });
 
+test('dashboard loads a copied draft outside the first 100 activities', async t => {
+  const f = fixture(t);
+  const insert = f.sqlite.prepare("INSERT INTO welfare_activity_events(id,title,status,start_at,qr_token) VALUES (?,?,'active','2099-09-01',?)");
+  for (let i = 0; i < 100; i++) insert.run('future-'+i, '測試活動 '+i, 'qr-'+i);
+  f.sqlite.prepare('INSERT INTO line_keyword_rules VALUES(?,?,?,?,?)')
+    .run('activity-checkin:future-0','測試簽到',1,'custom_flow',JSON.stringify({flow:'activity_keyword_checkin',event_id:'future-0'}));
+  const id = crypto.randomUUID();
+  assert.equal((await f.copy('old',id)).status,200);
+  const response = await worker.fetch(new Request('https://isolated.test/admin-api/activity-checkin?event_id='+id,{
+    headers:{Authorization:'Bearer fixture'}
+  }),{DB:f.db},{});
+  assert.equal(response.status,200);
+  const data = await response.json();
+  assert.equal(data.selected_event_id,id);
+  assert.equal(data.events.length,101);
+  assert.equal(data.events.find(event=>event.id==='future-0').checkin_keyword,'測試簽到');
+  const draft = data.events.find(event=>event.id===id);
+  assert.equal(draft.title,'過往家庭日（複製）');
+  assert.equal(draft.description,'活動說明');
+  assert.equal(draft.location,'台中');
+  assert.equal(draft.status,'draft');
+  assert.equal(draft.copied_draft,true);
+});
+
 test('hiding is scoped and reversible with no changes to activity data or history',async t=>{
   const f=fixture(t);
   const event=id=>({...f.sqlite.prepare('SELECT * FROM welfare_activity_events WHERE id=?').get(id)});
@@ -169,6 +206,8 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
   t.after(()=>browser.close());
   const f=fixture(t), origin='https://isolated.test';
   f.sqlite.prepare("UPDATE welfare_activity_events SET status='closed' WHERE id='club'").run();
+  f.sqlite.prepare("UPDATE welfare_activity_forms SET schema_json=? WHERE event_id='old' AND revision=2")
+    .run(JSON.stringify({version:1,fields:[{id:'department',label:'部門',help:'請填部門名稱',type:'text',required:true}],rules:[]}));
   // The live check replays only the HTML. Every interaction uses the in-memory fixture.
   const renderPaths=['/activity-checkin-admin','/activity-checkin-admin?view=history&embedded=1'];
   const renderedPages=new Map(await Promise.all(renderPaths.map(async path=>{
@@ -177,7 +216,9 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
     return [path,await response.text()];
   })));
   const page=await browser.newPage({viewport:{width:390,height:844}});
+  page.setDefaultTimeout(7000);
   const errors=[];
+  let interruptDraftLoad = false;
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -192,12 +233,22 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
       return route.fulfill({status:response.status,json:await response.json()});
     }
     if(url.pathname==='/admin-api/activity-checkin'){
-      const id=url.searchParams.get('event_id'),event=f.sqlite.prepare('SELECT * FROM welfare_activity_events WHERE id=?').get(id);
-      return route.fulfill({json:{success:true,selected_event_id:id,events:[event],
-        summary:{event_total:1,checkin_total:0,active_total:0},attendance:[]}});
+      const id=url.searchParams.get('event_id'),event=id
+        ? f.sqlite.prepare('SELECT * FROM welfare_activity_events WHERE id=?').get(id)
+        : f.sqlite.prepare("SELECT * FROM welfare_activity_events WHERE id='old'").get();
+      if (interruptDraftLoad && event?.status === 'draft') {
+        interruptDraftLoad = false;
+        return route.fulfill({status:503,json:{success:false,message:'模擬暫時無法讀取草稿'}});
+      }
+      const response=await worker.fetch(new Request(url,{headers:{Authorization:'Bearer fixture'}}),{DB:f.db},{});
+      return route.fulfill({status:response.status,json:await response.json()});
     }
     if(url.pathname==='/admin-api/editor-context')return route.fulfill({json:{role:'admin',editor:false}});
-    if(url.pathname==='/admin-api/activity-form')return route.fulfill({json:{success:true,schema:{fields:[],rules:[]},revision:0,registrations:[]}});
+    if(url.pathname==='/admin-api/activity-form'){
+      const saved=f.sqlite.prepare('SELECT schema_json,revision FROM welfare_activity_forms WHERE event_id=? ORDER BY revision DESC LIMIT 1')
+        .get(url.searchParams.get('event_id'));
+      return route.fulfill({json:{success:true,schema:saved?JSON.parse(saved.schema_json):{fields:[],rules:[]},revision:saved?.revision||0,registrations:[]}});
+    }
     return route.fulfill({json:{success:true}});
   });
   await page.addInitScript(()=>localStorage.setItem('sakura_admin_session',JSON.stringify({token:'fixture'})));
@@ -207,6 +258,7 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
   await page.getByRole('row',{name:/過往家庭日/}).getByRole('link',{name:'編輯',exact:true}).click();
   await page.waitForURL('**/activity-checkin-admin?event_id=old&embedded=1#eventForm');
   await page.waitForFunction(()=>document.querySelector('#eventForm [name="title"]').value==='過往家庭日');
+  assert.equal(await page.locator('#eventForm [name="title"]').evaluate(el=>getComputedStyle(el).color)==='rgb(21, 86, 163)',false);
   await page.goto(historyUrl);
   await page.getByText('社團旅行',{exact:true}).waitFor();
   await page.getByRole('searchbox').fill('家庭日');
@@ -230,9 +282,24 @@ test('a browser can edit a past event, hide and restore it, and open a copied dr
   await page.getByText('已建立草稿「過往家庭日（複製）」。',{exact:false}).waitFor();
   await page.getByRole('combobox',{name:'顯示範圍'}).selectOption('draft');
   await page.getByText('過往家庭日（複製）',{exact:true}).waitFor();
+  interruptDraftLoad = true;
   await page.getByRole('link',{name:'編輯新草稿'}).click();
   await page.waitForURL('**/activity-checkin-admin?event_id=*&embedded=1#eventForm');
+  await page.getByText(/活動載入失敗：模擬暫時無法讀取草稿/).waitFor();
+  const submit = page.locator('#eventForm button[type=submit]');
+  assert.equal(await submit.isDisabled(),true);
+  await page.locator('#af-dashboard-retry').click();
   await page.waitForFunction(()=>document.querySelector('#eventForm [name="title"]').value==='過往家庭日（複製）');
+  assert.equal(await submit.isEnabled(),true);
+  const color=selector=>page.locator(selector).evaluate(el=>getComputedStyle(el).color);
+  for(const field of ['title','location','description']){
+    assert.equal(await color('#eventForm [name="'+field+'"]'),'rgb(21, 86, 163)');
+  }
+  await page.waitForFunction(()=>document.querySelector('#af-fields input[type=text]')?.value==='部門');
+  assert.equal(await page.locator('#af-fields input[type=text]').first().evaluate(el=>getComputedStyle(el).color),'rgb(21, 86, 163)');
+  assert.notEqual(await color('#eventForm [name=start_at]'),'rgb(21, 86, 163)');
+  assert.equal(await page.locator('#eventForm [name="description"]').inputValue(),'活動說明');
+  assert.equal(await page.locator('#eventForm [name="location"]').inputValue(),'台中');
   assert.equal(await page.locator('#eventForm [name="status"]').inputValue(),'draft');
   assert.equal(await page.locator('#eventForm [name="start_at"]').inputValue(),'');
   assert.deepEqual(errors,[]);

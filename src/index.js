@@ -67,7 +67,7 @@ import { installActivityAudiencePicker } from "./activity-audience-ui.js";
 import { handleActivityFormRequest, authorizeActivityFormAdmin } from "./activity-form-service.js";
 import { handleActivityLottery } from "./activity-lottery.js";
 import { buildActivityLotteryEntryHtml } from "./activity-lottery-ui.js";
-import { handleActivityHistory } from "./activity-history.js";
+import { copiedActivityDraftIds, handleActivityHistory } from "./activity-history.js";
 import { activityHistoryHtml } from "./activity-history-ui.js";
 import { lotteryStageHtml } from "./activity-lottery-stage-ui.js";
 import { handleActivityLotteryVideo, serveDefaultLotteryVideo } from "./activity-lottery-video.js";
@@ -1842,6 +1842,10 @@ async function getActivityCheckinDashboard(db, url, env, actor = "", canManageAu
     if(selected)scoped.push({...selected,checkin_url:activityCheckinLiffUrl(env,url.origin,selected)});
   }
   const events = await attachActivityKeywords(db,scoped);
+  const copiedDrafts = await copiedActivityDraftIds(db, events);
+  for (const event of events) {
+    if (copiedDrafts.has(event.id)) event.copied_draft = true;
+  }
   const eventId = events.some(event=>event.id===requestedId) ? requestedId : (events[0]?.id || "");
   let attendance = [];
   if (eventId) {

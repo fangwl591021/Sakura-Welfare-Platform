@@ -8,6 +8,20 @@ const eventDate = "COALESCE(NULLIF(TRIM(e.end_at),''),NULLIF(TRIM(e.start_at),''
 const localEventDate = `CASE WHEN substr(${eventDate},-1) IN ('Z','z') OR substr(${eventDate},-6,1) IN ('+','-')
   THEN datetime(${eventDate},'+8 hours') ELSE datetime(${eventDate}) END`;
 
+export async function copiedActivityDraftIds(db, events) {
+  const ids = events.filter(event => event.status === 'draft').map(event => 'activity-copy:' + event.id);
+  if (!ids.length) return new Set();
+  try {
+    const rows = await db.prepare(`SELECT target_id FROM welfare_audit_events
+      WHERE id IN (SELECT value FROM json_each(?)) AND event_type='activity_draft_copied' AND target_type='activity'`)
+      .bind(JSON.stringify(ids)).all();
+    return new Set((rows.results || []).map(row => row.target_id));
+  } catch (error) {
+    if (/no such table: (?:main\.)?welfare_audit_events\b/i.test(error.message)) return new Set();
+    throw error;
+  }
+}
+
 export async function handleActivityHistory(request, db, actor) {
   const scope = activityScopeSql(actor);
   const scoped = scope ? ' AND ' + scope : '';
