@@ -1,4 +1,5 @@
 import { buildRosterWorkbook } from './activity-roster-xlsx.js';
+import { readActivityRosterIdentities } from './activity-roster-identity.js';
 
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const answerText = value => Array.isArray(value) ? value.join("、") : String(value ?? "");
@@ -24,7 +25,8 @@ function entriesFrom(rows) {
   return rows.map(row => {
     const schema = JSON.parse(row.schema_json), answers = JSON.parse(row.answers_json);
     if (!Array.isArray(schema?.fields) || !answers || typeof answers !== "object" || Array.isArray(answers)) throw new Error("Invalid saved registration");
-    return { name: row.display_name || "LINE 會員", time: timestamp(row.created_at), createdAt: row.created_at,
+    return { name: row.display_name || "LINE 會員", employeeName: row.employee_name || "", nationality: row.nationality || "",
+      time: timestamp(row.created_at), createdAt: row.created_at,
       attendance: row.checkin_id ? '已簽到' : '未簽到', checkedAt: row.checkin_id ? row.checked_at || '' : '', actualCount: actualAttendance(row), fields: schema.fields,
       values: new Map(schema.fields.map(field => [fieldKey(field), Object.hasOwn(answers, field.id) ? answerText(answers[field.id]) : ""])) };
   });
@@ -41,14 +43,16 @@ function rosterTable(rows) {
   const entries = entriesFrom(rows), columns = new Map();
   for (const entry of entries) for (const field of entry.fields) columns.set(fieldKey(field), field.label);
   const labels = [...columns.values()];
-  const used = new Set(['序號', 'LINE 顯示名稱', '報名時間（台北）', '出席狀況', '簽到時間（臺北）', '實到人數', '簽到／簽名']);
+  const fixedHeaders = ["序號", "LINE 顯示名稱", "報名時間（台北）", "出席狀況", "簽到時間（臺北）", "實到人數", "名冊姓名", "國籍別"];
+  const used = new Set([...fixedHeaders, "簽到／簽名"]);
   const answerHeaders = labels.map((label, i) => {
     let unique = String(label), suffix = i + 1;
     while (used.has(unique)) unique = String(label) + '（欄位 ' + suffix++ + '）';
     used.add(unique); return unique;
   });
-  const headers = ["序號", "LINE 顯示名稱", "報名時間（台北）", '出席狀況', '簽到時間（臺北）', '實到人數', ...answerHeaders, "簽到／簽名"];
-  const lines = entries.map((entry, i) => [i + 1, entry.name, entry.time, entry.attendance, timestamp(entry.checkedAt), entry.actualCount, ...[...columns.keys()].map(key => entry.values.get(key) ?? ""), ""]);
+  const headers = [...fixedHeaders, ...answerHeaders, "簽到／簽名"];
+  const lines = entries.map((entry, i) => [i + 1, entry.name, entry.time, entry.attendance, timestamp(entry.checkedAt),
+    entry.actualCount, entry.employeeName, entry.nationality, ...[...columns.keys()].map(key => entry.values.get(key) ?? ""), ""]);
   return { headers, lines, entries };
 }
 
@@ -70,7 +74,7 @@ export function buildActivityRosterXlsx(rows) {
     lines[i][4] = serial(entries[i].checkedAt);
     if (entries[i].actualCount !== '') lines[i][5] = { number: entries[i].actualCount };
   }
-  return buildRosterWorkbook(headers, lines);
+  return buildRosterWorkbook(headers, lines, { columnWidths: [8, 26, 26, 14, 26, 26, 36, 14] });
 }
 
 export function buildActivityRosterPrint(event, rows) {
@@ -88,14 +92,21 @@ ${entries.map((entry, i) => `<tr><td>${i + 1}</td><td>${e(entry.name)}<div class
 
 // Called only after the existing activity administrator authorization and event lookup.
 export async function exportActivityRoster(db, event, format) {
-  const rows = await db.prepare(`SELECT r.display_name, r.schema_json, r.answers_json, r.created_at, c.id AS checkin_id, c.checked_at, c.raw_payload AS checkin_payload
+  const rows = await db.prepare(`SELECT r.line_user_id, r.display_name, r.schema_json, r.answers_json, r.created_at, c.id AS checkin_id, c.checked_at, c.raw_payload AS checkin_payload
     FROM welfare_activity_registrations r LEFT JOIN welfare_activity_checkins c ON c.event_id=r.event_id AND c.line_user_id=r.line_user_id
     WHERE r.event_id = ? ORDER BY r.created_at ASC, r.id ASC LIMIT 10001`).bind(event.id).all();
   if (rows.results.length > 10000) return new Response(JSON.stringify({ success: false, message: "報名名冊超過 10,000 筆，請聯絡管理員分批匯出，未下載不完整名冊。" }), { status: 413, headers: { "Content-Type": "application/json;charset=UTF-8", "Cache-Control": "no-store" } });
   const extension = format === 'xlsx' ? 'xlsx' : format === 'csv' ? 'csv' : 'html';
   const filename = (String(event.title).replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, "_").slice(0, 70) || "activity") + "-報名簽到表." + extension;
   let body;
-  try { body = format === 'xlsx' ? buildActivityRosterXlsx(rows.results) : format === 'csv' ? buildActivityRosterCsv(rows.results) : buildActivityRosterPrint(event, rows.results); }
+  try {
+    if (format === 'print') body = buildActivityRosterPrint(event, rows.results);
+    else {
+      const identities = await readActivityRosterIdentities(db, rows.results);
+      const entries = rows.results.map(row => ({ ...row, ...identities.get(row.line_user_id) }));
+      body = format === 'xlsx' ? buildActivityRosterXlsx(entries) : buildActivityRosterCsv(entries);
+    }
+  }
   catch (error) {
     if (!(error instanceof RangeError)) throw error;
     return Response.json({ success: false, message: error.message }, { status: 413, headers: { 'Cache-Control': 'no-store' } });

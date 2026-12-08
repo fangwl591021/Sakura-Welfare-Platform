@@ -499,7 +499,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
         if (seq !== rosterSequence || state.selected !== id) return;
         const title = result.event.title;
         const accepted = entry
-          ? window.confirm('取消「' + title + '」中「' + (entry.display_name || 'LINE 會員') + '」的報名？取消紀錄會保留，對方可重新報名。')
+          ? window.confirm('取消「' + title + '」中「' + (entry.employee_name || entry.display_name || 'LINE 會員') + '」的報名？取消紀錄會保留，對方可重新報名。')
           : window.prompt('將取消「' + title + '」全部 ' + result.registration_count + ' 筆報名。取消紀錄會保留；已簽到者不會被取消。請輸入「取消全部」確認。') === '取消全部';
         if (!accepted) return;
         const controls = [...$af("af-responses").querySelectorAll("button"), $af("af-roster-refresh")];
@@ -526,9 +526,10 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
       cancelAll.onclick = () => cancel(); downloads.querySelector(".af-registration-actions").append(cancelAll);
       const list = node("div", null, { class: "af-response-list" });
       for (const entry of result.registrations || []) {
+        const name = entry.employee_name || entry.display_name || "LINE 會員";
         const details = node("details");
         const summary = node("summary");
-        summary.append(node("span", entry.display_name || "LINE 會員"), node("time", new Date(entry.created_at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })));
+        summary.append(node("span", name), node("time", new Date(entry.created_at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })));
         details.append(summary);
         const rawCheckedAt = String(entry.checked_at || "");
         const checkedDate = rawCheckedAt ? new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawCheckedAt) ? rawCheckedAt : rawCheckedAt.replace(" ", "T") + "+08:00") : null;
@@ -541,9 +542,12 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
         details.append(dl);
         const row = node("div", null, { class: "af-response-row" });
         const cancelOne = node("button", "取消報名", { type: "button", class: "af-cancel-button", "data-registration-cancel": entry.id,
-          "aria-label": "取消「" + (entry.display_name || "LINE 會員") + "」的報名" });
+          "aria-label": "取消「" + name + "」的報名" });
         cancelOne.onclick = () => cancel(entry);
-        const info = node("div", null, { class: "af-response-info" }); info.append(details, attendance);
+        const identity = "國籍別：" + (entry.nationality || "未提供")
+          + (entry.display_name && entry.display_name !== name ? "｜LINE：" + entry.display_name : "");
+        const info = node("div", null, { class: "af-response-info" });
+        info.append(details, node("p", identity, { class: "af-registration-attendance" }), attendance);
         row.append(info, cancelOne); list.append(row);
       }
       $af("af-responses").append(list);

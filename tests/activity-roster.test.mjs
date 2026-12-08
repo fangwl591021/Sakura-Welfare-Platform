@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { fixture, familyForm, validAnswers } from "./activity-form.test.mjs";
 import { buildActivityRosterCsv, buildActivityRosterPrint, buildActivityRosterXlsx } from "../src/activity-roster-export.js";
 
@@ -168,8 +169,65 @@ test('actual attendance column avoids duplicate form labels and ignores invalid 
   const row = { ...sample, checkin_id: 'check', schema_json: JSON.stringify({ fields: [{ id: 'n', label: '實到人數', type: 'text' }] }), answers_json: '{"n":"4"}' };
   for (const value of [0, -1, 1.5, 10001, '3', null]) {
     const csv = buildActivityRosterCsv([{ ...row, checkin_payload: JSON.stringify({ attendance_count: value }) }]);
-    assert.match(csv, /"實到人數","實到人數（欄位 1）"/);
-    assert.match(csv.split('\r\n')[1], /"已簽到","","","4"/);
+    assert.match(csv, /"實到人數","名冊姓名","國籍別","實到人數（欄位 1）"/);
+    assert.match(csv.split('\r\n')[1], /"已簽到","","","","","4"/);
+  }
+});
+
+test('scoped roster UI and spreadsheet downloads read an employee’s name and nationality without rewriting records', async () => {
+  const f = fixture();
+  try {
+    for (const migration of ['0035_employee_roster.sql', '0059_employee_roster_native_name.sql']) {
+      f.sqlite.exec(readFileSync(new URL('../migrations/' + migration, import.meta.url), 'utf8'));
+    }
+    f.sqlite.exec(`
+      INSERT INTO employee_roster(employee_no,employee_name,native_name,identity_type) VALUES
+        ('0002','測試中文姓名','SYNTHETIC NATIVE','印尼'),
+        ('0003','其他員工','OTHER NATIVE','泰國'),
+        ('0004','重複綁定','DUPLICATE NATIVE','越南');
+      INSERT INTO welfare_members(line_user_id,employee_no,member_type,status,bind_status) VALUES
+        ('synthetic-known',' 0002 ','foreign_employee','active','bound'),
+        ('synthetic-guest','0003','visitor','active','unbound'),
+        ('synthetic-duplicate','0004','employee','active','bound'),
+        ('outside-event','0004','employee','active','bound');
+    `);
+    for (const id of ['known', 'guest', 'duplicate']) insert(f, id, {
+      ...sample, display_name: 'LINE ' + id,
+      answers_json: JSON.stringify({ ...validAnswers, employee_no: '0003' })
+    });
+    f.sqlite.exec("INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,checked_at) VALUES('checked','event-1','synthetic-known','2026-10-21 13:04:05')");
+    const before = f.sqlite.prepare('SELECT total_changes() n').get().n;
+    f.sqlite.exec('PRAGMA query_only=ON');
+    const response = await f.call('/admin-api/activity-form?event_id=event-1');
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    const known = data.registrations.find(row => row.id === 'known');
+    assert.equal(known.employee_name, '測試中文姓名（SYNTHETIC NATIVE）');
+    assert.equal(known.nationality, '印尼');
+    assert.equal(known.display_name, 'LINE known');
+    assert.equal(known.answers.employee_no, '0003');
+    assert.equal(known.checked_in, true);
+    assert.ok(!Object.hasOwn(known, 'line_user_id'));
+    for (const row of data.registrations.filter(row => row.id !== 'known')) {
+      assert.equal(row.employee_name, undefined);
+      assert.equal(row.nationality, undefined);
+    }
+    const csv = await (await f.call(path('csv'))).text();
+    const xlsx = await f.call(path('xlsx'));
+    const sheet = zipParts(new Uint8Array(await xlsx.arrayBuffer())).get('xl/worksheets/sheet1.xml');
+    for (const output of [csv, sheet]) {
+      assert.match(output, /名冊姓名/);
+      assert.match(output, /國籍別/);
+      assert.match(output, /測試中文姓名（SYNTHETIC NATIVE）/);
+      assert.match(output, /印尼/);
+      assert.match(output, /LINE known/);
+      assert.doesNotMatch(output, /OTHER NATIVE|DUPLICATE NATIVE|泰國|越南|synthetic-known/);
+    }
+    assert.match(csv.split('\r\n').find(row => row.includes('"LINE known"')), /"測試中文姓名（SYNTHETIC NATIVE）","印尼"/);
+    assert.match(sheet, /<c r="G4"[^>]*>[\s\S]*?測試中文姓名（SYNTHETIC NATIVE）[\s\S]*?<c r="H4"[^>]*>[\s\S]*?印尼/);
+    assert.equal(f.sqlite.prepare('SELECT total_changes() n').get().n, before);
+  } finally {
+    f.sqlite.close();
   }
 });
 

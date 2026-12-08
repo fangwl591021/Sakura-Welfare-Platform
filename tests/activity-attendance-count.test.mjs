@@ -47,6 +47,42 @@ test('only completed self check-in reads the verified employee nationality', asy
   }
 });
 
+test('admin attendance list uses the roster for existing check-ins with or without a registration', async () => {
+  const f = await qrFixture();
+  try {
+    for (const migration of ['0035_employee_roster.sql', '0059_employee_roster_native_name.sql']) {
+      f.sqlite.exec(readFileSync(new URL('../migrations/' + migration, import.meta.url), 'utf8'));
+    }
+    f.sqlite.prepare("UPDATE welfare_members SET employee_no='10001' WHERE line_user_id=?").run(QR_USER);
+    f.sqlite.exec(`
+      INSERT INTO employee_roster(employee_no,employee_name,native_name,identity_type)
+        VALUES('10001','測試姓名','SYNTHETIC NATIVE','印尼');
+      INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,display_name,checked_at)
+        VALUES('guest','event-1','visitor','訪客 LINE','2026-10-21 13:01:00');
+    `);
+    f.sqlite.prepare(`INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,display_name,checked_at)
+      VALUES('employee','event-1',?,'員工 LINE','2026-10-21 13:00:00')`).run(QR_USER);
+    const before = f.sqlite.prepare('SELECT * FROM welfare_activity_checkins ORDER BY id').all();
+    const response = await f.call(new Request('https://activity.test/admin-api/activity-checkin?event_id=event-1', {
+      headers: { Authorization: 'Bearer test-admin' }
+    }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    const body = await response.json();
+    assert.equal(body.attendance.length, 2);
+    const employee = body.attendance.find(row => row.id === 'employee');
+    assert.equal(employee.employee_name, '測試姓名（SYNTHETIC NATIVE）');
+    assert.equal(employee.nationality, '印尼');
+    assert.equal(employee.display_name, '員工 LINE');
+    const guest = body.attendance.find(row => row.id === 'guest');
+    assert.equal(guest.nationality, undefined);
+    assert.equal(guest.display_name, '訪客 LINE');
+    assert.deepEqual(f.sqlite.prepare('SELECT * FROM welfare_activity_checkins ORDER BY id').all(), before);
+  } finally {
+    f.sqlite.close();
+  }
+});
+
 test('simultaneous submissions retain first committed actual count without duplicate',async()=>{const f=await qrFixture();try{setRegistration(f,schema,{party:'4'});const r=await Promise.all([submit(req({action:'confirm',attendance_count:2}),f.env.DB,{}),submit(req({action:'confirm',attendance_count:3}),f.env.DB,{})]);assert.equal(f.count(),1);assert.deepEqual(new Set(r.map(x=>x.code)),new Set(['checked_in','already_checked_in']));const stored=JSON.parse(f.sqlite.prepare('SELECT raw_payload FROM welfare_activity_checkins').get().raw_payload).attendance_count;assert.ok([2,3].includes(stored));assert.ok(r.every(x=>x.data.attendance_count===stored));}finally{f.sqlite.close();}});
 
 test('authorized roster shows actual count without exposing raw audit; legacy is unknown',async()=>{const f=await qrFixture();try{setRegistration(f,schema,{party:'4'});await submit(req({action:'confirm',attendance_count:3}),f.env.DB,{});const response=await f.call(new Request('https://activity.test/admin-api/activity-form?event_id=event-1',{headers:{Authorization:'Bearer test-admin'}}));const data=await response.json();assert.equal(data.registrations[0].attendance_count,3);assert.equal(data.attendance_people,3);assert.equal(data.attendance_unknown,0);assert.equal(Object.hasOwn(data.registrations[0],'checkin_payload'),false);f.sqlite.prepare('UPDATE welfare_activity_checkins SET raw_payload=?').run('{}');const legacy=await (await f.call(new Request('https://activity.test/admin-api/activity-form?event_id=event-1',{headers:{Authorization:'Bearer test-admin'}}))).json();assert.equal(legacy.registrations[0].attendance_count,null);assert.equal(legacy.attendance_people,0);assert.equal(legacy.attendance_unknown,1);}finally{f.sqlite.close();}});

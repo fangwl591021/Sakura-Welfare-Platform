@@ -14,6 +14,14 @@ export function activityRosterFieldColumn(field) {
   return COLUMNS.get(label) || null;
 }
 
+export function formatActivityRosterName(chineseName, nativeName) {
+  const chinese = chineseName?.trim() || '';
+  const native = nativeName?.trim() || '';
+  const masked = /[\u3400-\u9fff][OＯ○〇●*＊0][\u3400-\u9fff]/u.test(chinese);
+  if (native && chinese && native !== chinese) return chinese + '（' + native + '）';
+  return native || (masked ? '' : chinese);
+}
+
 // The caller supplies a member selected by its verified LINE identity. This
 // display lookup neither creates a member nor changes binding or entitlement.
 export async function readActivityRosterPrefill(db, member, schema) {
@@ -52,11 +60,7 @@ export async function readActivityRosterPrefill(db, member, schema) {
   if (result?.success === false || !Array.isArray(result?.results)) throw new Error('Roster lookup unavailable');
   if (result.results.length !== 1) return {};
   const row = result.results[0];
-  const chinese = row.employee_name?.trim() || '';
-  const native = row.native_name?.trim() || '';
-  const masked = /[\u3400-\u9fff][OＯ○〇●*＊0][\u3400-\u9fff]/u.test(chinese);
-  const displayName = (native && chinese && native !== chinese) ? chinese + '（' + native + '）'
-    : native || (masked ? '' : chinese);
+  const displayName = formatActivityRosterName(row.employee_name, row.native_name);
   return Object.fromEntries([...fields].flatMap(([id, column]) => {
     const value = column === 'employee_name' ? displayName : row[column];
     return typeof value === 'string' && value.trim() && value.trim().length <= 300
