@@ -33,6 +33,8 @@ npx.cmd wrangler deploy
 
 未指定設定檔時會使用預設 `wrangler.toml`，可能誤部署到 `sakuragroup`。
 
+活動超額報到需先套用 D1 遷移 `0058_activity_attendance_over_registration.sql`。已有活動預設維持報名人數上限。開始接收超額報到後，回退版本也須支援超額人員的抽獎設定。
+
 ## 部署前檢查
 
 ```powershell

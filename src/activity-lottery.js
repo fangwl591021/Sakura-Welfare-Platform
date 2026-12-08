@@ -7,14 +7,21 @@ const fail = (message, status = 409) => json({ success: false, message }, status
 const policies = ['event_once', 'per_prize'];
 const maxAward = 1000;
 const modes = ['employee_only', 'with_family'];
-const emptyState = () => ({ policy: 'event_once', mode: 'employee_only', prizes: [], winners: [], actions: [], roster: null, frozenAt: null });
-const selectRoster = `SELECT json_group_array(json_array(id, name, attendance)) AS roster FROM (
+const emptyState = () => ({ policy: 'event_once', mode: 'employee_only', includeOverAttendance: false, prizes: [], winners: [], actions: [], roster: null, frozenAt: null });
+const selectRoster = `SELECT json_group_array(json_array(id, name, attendance, registered)) AS roster FROM (
   SELECT r.id, COALESCE(NULLIF(TRIM(r.display_name), ''), NULLIF(TRIM(c.display_name), ''), '員工') AS name,
     CASE WHEN json_valid(c.raw_payload) THEN
       CASE WHEN json_type(c.raw_payload,'$.attendance_count')='integer'
       AND json_extract(c.raw_payload,'$.attendance_count') BETWEEN 1 AND 10000
       THEN json_extract(c.raw_payload,'$.attendance_count') END
-    END AS attendance
+    END AS attendance,
+    CASE WHEN json_valid(c.raw_payload) THEN
+      CASE WHEN json_type(c.raw_payload,'$.registered_count') IS NOT NULL THEN
+        CASE WHEN json_type(c.raw_payload,'$.registered_count')='integer'
+          AND json_extract(c.raw_payload,'$.registered_count') BETWEEN 1 AND 10000
+          THEN json_extract(c.raw_payload,'$.registered_count') ELSE 1 END
+      END
+    END AS registered
   FROM welfare_activity_checkins c
   JOIN welfare_activity_registrations r ON r.event_id=c.event_id AND r.line_user_id=c.line_user_id
   WHERE c.event_id=? AND c.checkin_status='checked_in'
@@ -23,12 +30,14 @@ const selectRoster = `SELECT json_group_array(json_array(id, name, attendance)) 
   ORDER BY c.checked_at, r.id
 )`;
 
-function summarize(roster, mode) {
+function summarize(roster, mode, includeOverAttendance) {
   let people = 0, unknown = 0;
-  const ends = roster.map(([, , attendance]) => {
+  const ends = roster.map(([, , attendance, registered]) => {
     if (mode === 'employee_only') return ++people;
     if (attendance == null) unknown++;
-    people += attendance ?? 1;
+    const actual = attendance ?? 1;
+    // Older check-ins stored under the old cap have no registration snapshot.
+    people += includeOverAttendance ? actual : Math.min(actual, registered ?? actual);
     return people;
   });
   return { groups: roster.length, people, companions: people - roster.length, unknown, ends };
@@ -72,12 +81,12 @@ function blockedTickets(state, prizeId) {
 }
 
 function present(state, roster, event, revision, extras = {}) {
-  const { ends, ...attendance } = summarize(roster, state.mode);
+  const { ends, ...attendance } = summarize(roster, state.mode, state.includeOverAttendance);
   const otherMode = state.mode === 'with_family' ? 'employee_only' : 'with_family';
-  const alternate = state.roster ? null : summarize(roster, otherMode);
+  const alternate = state.roster ? null : summarize(roster, otherMode, state.includeOverAttendance);
   const attendancePreview = alternate ? { mode: otherMode, people: alternate.people, groups: alternate.groups,
     companions: alternate.companions, unknown: alternate.unknown } : null;
-  return { success: true, event, revision, policy: state.policy, mode: state.mode, frozenAt: state.frozenAt, attendance, attendancePreview,
+  return { success: true, event, revision, policy: state.policy, mode: state.mode, includeOverAttendance: state.includeOverAttendance === true, frozenAt: state.frozenAt, attendance, attendancePreview,
     prizes: state.prizes.map(prize => ({
       ...prize,
       drawn: state.winners.filter(row => row.prizeId === prize.id && row.status !== 'absent').length,
@@ -136,7 +145,7 @@ export async function handleActivityLottery(request, db, actor) {
     const revision = current?.revision ?? 0, state = current ? JSON.parse(current.state_json) : emptyState();
     const snapshot = state.roster === null ? await db.prepare(selectRoster).bind(eventId).first('roster') : null;
     const roster = state.roster ?? JSON.parse(snapshot);
-    const attendance = summarize(roster, state.mode);
+    const attendance = summarize(roster, state.mode, state.includeOverAttendance);
     const extra = state.roster === null ? { rosterVersion: await digest(snapshot) } : {};
     if (!isPost) {
       const data = present(state, roster, event, revision, extra), format = url.searchParams.get('export');
@@ -176,8 +185,12 @@ export async function handleActivityLottery(request, db, actor) {
     } else if (action === 'save_settings') {
       if (state.roster) return fail('正式開獎後，中獎規則與名單已鎖定。');
       if (!policies.includes(body.policy) || !modes.includes(body.mode)) return fail('無效的抽獎資格或中獎規則。', 400);
-      entry.before = { policy: state.policy, mode: state.mode };
-      entry.after = { policy: body.policy, mode: body.mode };
+      if (Object.hasOwn(body, 'includeOverAttendance') && typeof body.includeOverAttendance !== 'boolean') {
+        return fail('超額人員抽獎設定格式有誤。', 400);
+      }
+      const currentOverflow = state.includeOverAttendance === true;
+      entry.before = { policy: state.policy, mode: state.mode, includeOverAttendance: currentOverflow };
+      entry.after = { policy: body.policy, mode: body.mode, includeOverAttendance: body.includeOverAttendance ?? currentOverflow };
       Object.assign(state, entry.after);
     } else if (action === 'claim') {
       if (!winner || winner.status !== 'drawn') return fail('這筆中獎結果已處理，請重新載入。');

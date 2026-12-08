@@ -1,15 +1,23 @@
 import { activityEmployeeWriteGuard, canRegisterForActivity, isRestrictedActivity, readActivityEmployeeNo } from "./activity-audience.js";
 import { activityKeywordTime } from "./activity-keyword-checkin.js";
 
+export const MAX_ACTIVITY_ATTENDANCE = 10000;
+
 const attendanceFailure = (code, message) => ({ success: false, code, message });
 
 // Registration fields are custom and saved per revision. Only unambiguous total
 // fields are recognized; individual age-group counts must never be guessed.
-export function registeredPartyCount(registration) {
+export function registeredPartyCount(registration, includeAlternateLabels = false) {
   try {
     const schema=JSON.parse(registration.schema_json), answers=JSON.parse(registration.answers_json);
     if(!Array.isArray(schema?.fields)||!answers||typeof answers!=='object'||Array.isArray(answers)) return {kind:'invalid'};
-    const labels=new Set(['人數','報名人數','參加人數','參與人數','總人數','報名總人數','參加總人數','報名人數(包含員工本人)','報名人數（包含員工本人）']);
+    const labels = new Set(['人數', '報名人數', '參加人數', '參與人數', '總人數', '報名總人數', '參加總人數', '報名人數(包含員工本人)', '報名人數（包含員工本人）']);
+    if (includeAlternateLabels) {
+      for (const hint of ['含本人', '包含本人', '含員工本人']) {
+        labels.add('報名人數(' + hint + ')');
+        labels.add('報名人數（' + hint + '）');
+      }
+    }
     const fields=schema.fields.filter(f=>labels.has(String(f.label||'').replace(/\s+/g,''))&&!f.showWhen);
     if(!fields.length)return {kind:'none'};
     if(fields.length!==1)return {kind:'ambiguous'};
@@ -17,12 +25,12 @@ export function registeredPartyCount(registration) {
     const raw=answers[fields[0].id];
     const text=String(raw??'').trim().replace(/[０-９]/g,c=>String(c.charCodeAt(0)-65296));
     if(!/^\d+$/.test(text))return {kind:'invalid'};
-    const count=Number(text);return Number.isSafeInteger(count)&&count>=1&&count<=10000?{kind:'count',count}:{kind:'invalid'};
+    const count=Number(text);return Number.isSafeInteger(count)&&count>=1&&count<=MAX_ACTIVITY_ATTENDANCE?{kind:'count',count}:{kind:'invalid'};
   } catch { return {kind:'invalid'}; }
 }
 
 export function storedAttendanceCount(payload) {
-  try {const n=JSON.parse(payload||'{}').attendance_count;return Number.isSafeInteger(n)&&n>=1&&n<=10000?n:null;} catch{return null;}
+  try {const n=JSON.parse(payload||'{}').attendance_count;return Number.isSafeInteger(n)&&n>=1&&n<=MAX_ACTIVITY_ATTENDANCE?n:null;} catch{return null;}
 }
 
 export async function readActivityAttendanceCandidate(db, eventId, userId, now = Date.now()) {
@@ -48,7 +56,10 @@ export async function commitActivityAttendance(db, candidate, { actor, source, q
   const { event, member, employeeNo, registration, previous, userId, start, end } = candidate;
   if (previous) return { success: true, code: "already_checked_in", message: "已完成簽到，不會重複核銷。", data: { checked_at: previous.checked_at, display_name: registration.display_name, ...(storedAttendanceCount(previous.raw_payload)!==null?{attendance_count:storedAttendanceCount(previous.raw_payload)}:{}) } };
   const id = crypto.randomUUID();
-  const audit = JSON.stringify({ source, actor, registration_id: registration.id, ...(attendanceCount!==null?{attendance_count:attendanceCount}:{}) });
+  const checkOverflowSetting = source === 'activity_self_qr' && event.allow_attendance_over_registration === 1;
+  const party = attendanceCount === null ? null : registeredPartyCount(registration, checkOverflowSetting);
+  const audit = JSON.stringify({ source, actor, registration_id: registration.id,
+    ...(party ? { attendance_count: attendanceCount, registered_count: party.kind === 'count' ? party.count : null } : {}) });
   const guard = activityEmployeeWriteGuard(event, userId, employeeNo);
   const saved = await db.prepare(`INSERT INTO welfare_activity_checkins
     (id,event_id,line_user_id,display_name,picture_url,checkin_status,checked_at,raw_payload)
@@ -59,6 +70,7 @@ export async function commitActivityAttendance(db, candidate, { actor, source, q
       AND ((?=0 AND NOT EXISTS(SELECT 1 FROM welfare_members WHERE line_user_id=?))
         OR (?=1 AND EXISTS(SELECT 1 FROM welfare_members WHERE line_user_id=? AND member_type IS ? AND status IS ? AND bind_status IS ?)))
       AND julianday('now') BETWEEN julianday(?) AND julianday(?)${guard.sql}
+      ${checkOverflowSetting ? 'AND e.allow_attendance_over_registration=1' : ''}
     ON CONFLICT(event_id,line_user_id) DO NOTHING`)
     .bind(id, userId, audit, userId, event.id, event.audience_scope, event.checkin_start_at, event.checkin_end_at,
       registration.id, registration.display_name, attendanceCount, registration.schema_json, registration.answers_json, qrToken, qrToken, member ? 1 : 0, userId, member ? 1 : 0, userId,

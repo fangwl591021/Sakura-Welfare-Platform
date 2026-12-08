@@ -129,6 +129,23 @@ test('an opted-in family event creates A and three distinct companion tickets an
   assert.equal((await f.send(drawn,'draw',{prize_id:prizeId,confirmed:true})).status,409);
 });
 
+test('overflow preference changes actual eligible tickets and freezes at the first draw', async t => {
+  const f = fixture(t);
+  f.person('隔離員工', 'employee', 6);
+  f.sqlite.exec("UPDATE welfare_activity_checkins SET raw_payload=json_set(raw_payload,'$.registered_count',4)");
+  let data = await ok(f.call());
+  data = await ok(f.send(data, 'save_settings', { mode: 'with_family', policy: 'event_once' }));
+  assert.equal(data.attendance.people, 4);
+  data = await ok(f.send(data, 'save_settings', { mode: 'with_family', policy: 'event_once', includeOverAttendance: true }));
+  data = await ok(f.send(data, 'save_prize', { name: '隔離獎項', quantity: 6 }));
+  data = await ok(f.send(data, 'draw', { prize_id: data.prizes[0].id, confirmed: true }));
+  assert.equal(data.winners.length, 6);
+  assert.equal(new Set(data.winners.map(row => row.code)).size, 6);
+  const changed = await f.send(data, 'save_settings', { mode: 'with_family', policy: 'event_once', includeOverAttendance: false });
+  assert.equal(changed.status, 409);
+  assert.equal((await ok(f.call())).attendance.people, 6);
+});
+
 test('each activity chooses its mode; changed or legacy attendance requires confirmation; absence and claims preserve the draw',async t=>{
   const f=fixture(t);
   f.person('Solo','manager',4,{event:'solo'});

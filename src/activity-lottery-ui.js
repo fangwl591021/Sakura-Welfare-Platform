@@ -67,8 +67,9 @@ export const activityLotteryDialog = `<dialog id="activity-lottery" aria-labelle
     <p id="lottery-attendance" class="lottery-attendance"></p>
     <details open><summary>抽獎設定</summary>
       <form id="lottery-settings" class="lottery-form">
-        <label>抽獎資格<select id="lottery-mode"><option value="employee_only">未開放攜眷｜每位員工一個名額</option><option value="with_family">開放攜眷｜依簽到的實到人數</option></select></label>
+        <label>抽獎資格<select id="lottery-mode"><option value="employee_only">未開放攜眷｜每位員工一個名額</option><option value="with_family">開放攜眷｜依簽到人數與超額設定</option></select></label>
         <label>中獎規則<select id="lottery-policy"><option value="event_once">全場每個名額最多中一次</option><option value="per_prize">每個獎項各可中一次</option></select></label>
+        <label class="lottery-check"><input id="lottery-include-over-attendance" type="checkbox"> 超額人員納入攜眷抽獎</label>
         <button id="lottery-save-settings" type="submit">儲存設定</button>
         <p id="lottery-lock"></p>
       </form>
@@ -152,6 +153,8 @@ export const activityLotteryStyles = `<style>
 #activity-lottery :is(.lottery-form input,select){box-sizing:border-box;min-width:0;min-height:48px;max-width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#182333;font:inherit}
 #activity-lottery select{padding-inline-end:24px;cursor:pointer}
 #activity-lottery :is(.lottery-form input,.lottery-form select){width:100%;margin:0}
+#activity-lottery .lottery-check{display:flex;align-items:center;min-height:48px;gap:8px}
+#activity-lottery .lottery-check input{width:18px;min-height:18px;flex:none;padding:0;accent-color:#9b1940}
 #activity-lottery select:disabled,#activity-lottery .lottery-form input:disabled{background:#f1f5f9;color:#475569;cursor:default}
 #lottery-settings{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto}
 #lottery-lock{grid-column:1/-1;margin:0;color:#475569}
@@ -395,8 +398,18 @@ export const installActivityLottery = String.raw`function installActivityLottery
     for (const control of el('winner-exports').querySelectorAll('button')) control.disabled = !eligible;
   }
   el('export-scope').onchange = updateWinnerExport;
+  function settingsChanged() {
+    return el('mode').value !== data.mode || el('policy').value !== data.policy
+      || (el('mode').value === 'with_family' && el('include-over-attendance').checked !== (data.includeOverAttendance === true));
+  }
   function paintAttendance() {
     const { attendance, attendancePreview, frozenAt, mode } = data;
+    const includeOver = el('include-over-attendance');
+    includeOver.disabled = !!frozenAt || el('mode').value !== 'with_family';
+    if (!includeOver.disabled && includeOver.checked !== (data.includeOverAttendance === true)) {
+      el('attendance').textContent = '儲存抽獎設定後會更新可抽名額。';
+      return;
+    }
     const preview = attendancePreview?.mode === el('mode').value ? attendancePreview : null;
     const count = preview || attendance, family = (preview?.mode || mode) === 'with_family';
     el('attendance').textContent = (preview ? '預覽（尚未儲存）｜' : frozenAt ? '已鎖定｜' : '目前｜')
@@ -409,6 +422,7 @@ export const installActivityLottery = String.raw`function installActivityLottery
     const family = mode === 'with_family';
     el('event').textContent = event.title;
     el('mode').value = mode; el('policy').value = policy;
+    el('include-over-attendance').checked = data.includeOverAttendance === true;
     paintAttendance();
     for (const id of ['mode','policy','save-settings']) el(id).disabled = !!frozenAt;
     el('lock').textContent = frozenAt ? '首次開獎於 ' + date(frozenAt) + ' 鎖定名單與中獎規則。' : '首次正式開獎時會鎖定這場活動的簽到名單與規則。';
@@ -430,13 +444,13 @@ export const installActivityLottery = String.raw`function installActivityLottery
           editing=prize.id; el('prize-name').value=prize.name; el('quantity').value=prize.quantity; el('prize-save').textContent='儲存獎項'; el('prize-reset').hidden=false; el('prize-name').focus();
         }, needed !== prize.quantity));
         actions.append(button('試抽', () => {
-          if (el('mode').value !== mode || el('policy').value !== policy) {
+          if (settingsChanged()) {
             status.textContent = '抽獎設定尚未儲存，請先儲存後再試抽。'; return;
           }
           visiblePrize = prize.id; closeRedraw(); send({action:'trial',prize_id:prize.id});
         }, needed > prize.eligible));
         const draw = button('正式抽出 ' + needed + ' 位', () => {
-          if (el('mode').value !== mode || el('policy').value !== policy) {
+          if (settingsChanged()) {
             status.textContent = '抽獎設定尚未儲存，請先儲存後再正式抽獎。'; return;
           }
           const unknown = !frozenAt && family && attendance.unknown;
@@ -527,8 +541,9 @@ export const installActivityLottery = String.raw`function installActivityLottery
   el('reset-video').onclick = () => { if (window.confirm('確定移除本活動的自訂影片並恢復預設？')) void changeVideo(); };
   el('preview-video').onclick = () => { if (!busy) void playVideo(true); };
   el('mode').onchange = paintAttendance;
+  el('include-over-attendance').onchange = paintAttendance;
   el('settings').onsubmit = event => {
-    event.preventDefault(); send({action:'save_settings',mode:el('mode').value,policy:el('policy').value});
+    event.preventDefault(); send({action:'save_settings',mode:el('mode').value,policy:el('policy').value,includeOverAttendance:el('include-over-attendance').checked});
   };
   el('prize-form').onsubmit = event => {
     event.preventDefault(); send({action:'save_prize',prize_id:editing,name:el('prize-name').value,quantity:Number(el('quantity').value)});

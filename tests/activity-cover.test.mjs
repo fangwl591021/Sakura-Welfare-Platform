@@ -21,7 +21,10 @@ export function coverFixture() {
     INSERT INTO admin_sessions VALUES('test-employee','member','2099-01-01T00:00:00.000Z');`);
   f.env.DB = { prepare(sql) {
     f.queries.push(sql);
-    const bound = (...args) => ({ first: async () => f.sqlite.prepare(sql).get(...args) || null,
+    const bound = (...args) => ({ first: async column => {
+      const row = f.sqlite.prepare(sql).get(...args);
+      return (column ? row?.[column] : row) ?? null;
+    },
       all: async () => ({ results: f.sqlite.prepare(sql).all(...args) }),
       run: async () => ({ meta: { changes: Number(f.sqlite.prepare(sql).run(...args).changes) } }) });
     return { ...bound(), bind: bound };
