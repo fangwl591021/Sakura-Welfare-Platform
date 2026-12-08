@@ -9,7 +9,7 @@ export function rosterVerifiedTimestamp(value) {
 
 export function selectEmployeeRosterRows(rows, { query = '', factory = '', identityType = '', status = '', sortDirection = '' } = {}) {
   query = query.trim().toLocaleLowerCase('zh-TW');
-  const matches = rows.filter(row => (!factory || row.factory === factory) && (!identityType || row.identityType === identityType) && (!status || row.status === status) && (!query || [row.employeeNo, row.name, row.departmentCode, row.departmentName, row.businessUnit].some(value => String(value || '').toLocaleLowerCase('zh-TW').includes(query))));
+  const matches = rows.filter(row => (!factory || row.factory === factory) && (!identityType || row.identityType === identityType) && (!status || row.status === status) && (!query || [row.employeeNo, row.name, row.nativeName, row.departmentCode, row.departmentName, row.businessUnit].some(value => String(value || '').toLocaleLowerCase('zh-TW').includes(query))));
   if (!sortDirection) return matches;
   return matches.map(row => ({ row, epoch: rosterVerifiedTimestamp(row.verifiedAt) })).sort((a, b) => {
     if (a.epoch === null) return b.epoch === null ? 0 : 1;

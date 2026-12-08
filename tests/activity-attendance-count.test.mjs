@@ -1,8 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';import {readFileSync} from 'node:fs';
 import {qrFixture,QR_USER} from './activity-qr-checkin.test.mjs';
 import {readActivityAttendanceCandidate,commitActivityAttendance,registeredPartyCount,storedAttendanceCount} from '../src/activity-attendance-service.js';
+import {readActivityEmployeeNationality} from '../src/activity-audience.js';
 const source=readFileSync(new URL('../src/index.js',import.meta.url),'utf8');const start=source.indexOf('async function submitActivityCheckin('),end=source.indexOf('function buildActivityCheckinAdminHtml(',start);
-let identity={lineUserId:QR_USER};const submit=vm.runInNewContext('('+source.slice(start,end).trim()+')',{verifyActivityLineIdentity:async()=>identity,readActivityAttendanceCandidate,commitActivityAttendance,registeredPartyCount,storedAttendanceCount,ensureEmployeeBindingOnAccess:async()=>({state:'bound'}),handleEmployeeBindingPullMother:async()=>({})});
+let identity={lineUserId:QR_USER};const submit=vm.runInNewContext('('+source.slice(start,end).trim()+')',{verifyActivityLineIdentity:async()=>identity,readActivityAttendanceCandidate,commitActivityAttendance,registeredPartyCount,storedAttendanceCount,readActivityEmployeeNationality,ensureEmployeeBindingOnAccess:async()=>({state:'bound'}),handleEmployeeBindingPullMother:async()=>({})});
 const req=(body={})=>new Request('https://activity.test/api/activity-checkin',{method:'POST',body:JSON.stringify({event_id:'event-1',token:'original-qr',id_token:'synthetic',...body})});
 function setRegistration(f,schema,answers){f.sqlite.prepare('UPDATE welfare_activity_registrations SET schema_json=?,answers_json=?').run(JSON.stringify(schema),JSON.stringify(answers));}
 const schema={fields:[{id:'party',label:'人數',type:'text'}],rules:[]};
@@ -11,6 +12,40 @@ test('registration with no count preserves legacy check-in and old records are n
 test('ambiguous or malformed count fails closed; full-width digits accepted',async()=>{for(const [fields,answers,kind] of [[[{id:'x',label:'人數',type:'text'}],{x:'４'},'count'],[[{id:'x',label:'人數',type:'text'}],{x:'四人'},'invalid'],[[{id:'x',label:'人數',type:'text'},{id:'y',label:'報名人數',type:'number'}],{x:'4',y:4},'ambiguous']])assert.equal(registeredPartyCount({schema_json:JSON.stringify({fields}),answers_json:JSON.stringify(answers)}).kind,kind);});
 test('changed registration invalidates atomic count-bearing commit',async()=>{const f=await qrFixture();try{setRegistration(f,schema,{party:'4'});const candidate=await readActivityAttendanceCandidate(f.env.DB,'event-1',QR_USER);setRegistration(f,schema,{party:'2'});const result=await commitActivityAttendance(f.env.DB,candidate,{actor:'line:synthetic',source:'activity_self_qr',qrToken:'original-qr',attendanceCount:3});assert.equal(result.success,false);assert.equal(f.count(),0);}finally{f.sqlite.close();}});
 test('unverified LINE identity cannot read counts or write check-in',async()=>{const f=await qrFixture();try{setRegistration(f,schema,{party:'4'});identity=null;for(const action of ['preview','confirm'])assert.equal((await submit(req({action,attendance_count:3}),f.env.DB,{})).success,false);assert.equal(f.count(),0);}finally{identity={lineUserId:QR_USER};f.sqlite.close();}});
+
+test('only completed self check-in reads the verified employee nationality', async () => {
+  const f = await qrFixture();
+  try {
+    f.sqlite.exec(readFileSync(new URL('../migrations/0035_employee_roster.sql', import.meta.url), 'utf8'));
+    f.sqlite.prepare("UPDATE welfare_members SET employee_no='10001' WHERE line_user_id=?").run(QR_USER);
+    f.sqlite.exec("INSERT INTO employee_roster(employee_no,identity_type) VALUES('10001',' 印尼 '),('10002','泰國')");
+    f.queries.length = 0;
+    const claimedDetails = { employee_no: '10002', nationality: '泰國' };
+    const ready = await submit(req({ action: 'preview', ...claimedDetails }), f.env.DB, {});
+    assert.equal(ready.code, 'ready');
+    assert.equal(ready.data.nationality, undefined);
+    assert.ok(f.queries.every(sql => !sql.includes('AS nationality')));
+    const complete = await submit(req({ action: 'confirm', ...claimedDetails }), f.env.DB, {});
+    assert.equal(complete.code, 'checked_in');
+    assert.equal(complete.data.nationality, '印尼');
+    const reopened = await submit(req({ action: 'preview', ...claimedDetails }), f.env.DB, {});
+    assert.equal(reopened.code, 'already_checked_in');
+    assert.equal(reopened.data.nationality, '印尼');
+    assert.equal(JSON.parse(f.sqlite.prepare('SELECT raw_payload FROM welfare_activity_checkins').get().raw_payload).nationality, undefined);
+
+    f.sqlite.exec("INSERT INTO welfare_members(line_user_id,employee_no,member_type,status,bind_status) VALUES('duplicate','10001','employee','active','bound')");
+    assert.equal((await submit(req({ action: 'preview' }), f.env.DB, {})).data.nationality, null);
+    f.sqlite.exec("DELETE FROM welfare_members WHERE line_user_id='duplicate'; DELETE FROM employee_roster WHERE employee_no='10001'");
+    assert.equal((await submit(req({ action: 'preview' }), f.env.DB, {})).data.nationality, null);
+    f.sqlite.exec("DROP TABLE employee_roster");
+    const duplicate = await submit(req({ action: 'confirm' }), f.env.DB, {});
+    assert.equal(duplicate.code, 'already_checked_in');
+    assert.equal(duplicate.data.nationality, null);
+    assert.equal(f.count(), 1);
+  } finally {
+    f.sqlite.close();
+  }
+});
 
 test('simultaneous submissions retain first committed actual count without duplicate',async()=>{const f=await qrFixture();try{setRegistration(f,schema,{party:'4'});const r=await Promise.all([submit(req({action:'confirm',attendance_count:2}),f.env.DB,{}),submit(req({action:'confirm',attendance_count:3}),f.env.DB,{})]);assert.equal(f.count(),1);assert.deepEqual(new Set(r.map(x=>x.code)),new Set(['checked_in','already_checked_in']));const stored=JSON.parse(f.sqlite.prepare('SELECT raw_payload FROM welfare_activity_checkins').get().raw_payload).attendance_count;assert.ok([2,3].includes(stored));assert.ok(r.every(x=>x.data.attendance_count===stored));}finally{f.sqlite.close();}});
 

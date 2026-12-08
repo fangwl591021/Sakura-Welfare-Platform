@@ -62,7 +62,7 @@ import { isPrivateVendorApplicationCandidate, buildVendorApplicationStatusFlex }
 import { handlePrivateVendorContracts, hasUpdatedVendorContract } from "./vendor-private-contracts.js";
 import { decorateVendorPrivateContractHtml } from "./vendor-private-contracts-ui.js";
 import { createWorkspaceActivityRuntime, handleWorkspaceAgentTurn } from "./workspace/workspace-agent-entry-handler.js";
-import { canRegisterForActivity, isRestrictedActivity, readActivityEmployeeNo, restrictedAudienceLabel, validateRestrictedAudience } from "./activity-audience.js";
+import { canRegisterForActivity, isRestrictedActivity, readActivityEmployeeNo, readActivityEmployeeNationality, restrictedAudienceLabel, validateRestrictedAudience } from "./activity-audience.js";
 import { installActivityAudiencePicker } from "./activity-audience-ui.js";
 import { handleActivityFormRequest, authorizeActivityFormAdmin } from "./activity-form-service.js";
 import { handleActivityLottery } from "./activity-lottery.js";
@@ -846,7 +846,7 @@ const welfareWorker = {
 
     if (request.method === "POST" && url.pathname === "/api/activity-checkin") {
       if (!DB) return corsJson({ success: false, message: "D1 binding DB is not configured." });
-      return corsJson(await submitActivityCheckin(request, DB, env));
+      return Response.json(await submitActivityCheckin(request, DB, env), { headers: { ...corsHeaders(), "Cache-Control": "private, no-store" } });
     }
     if (url.pathname === "/vendor-consumption-audience") {
       if (request.method !== "GET") return new Response(null,{status:405,headers:{"Allow":"GET"}});
@@ -2126,11 +2126,24 @@ async function submitActivityCheckin(request, db, env) {
   const verified = await verifyActivityLineIdentity(env, payload.id_token || payload.idToken);
   const lineUserId = String(verified?.lineUserId || "").trim();
   if (!lineUserId) return { success: false, message: "無法取得 LINE 身分，請從 LINE LIFF 開啟後再簽到。" };
+  const withNationality = async result => result.success
+    ? { ...result, data: { ...result.data, nationality: await readActivityEmployeeNationality(db, lineUserId) } }
+    : result;
   if (payload.action === 'preview') {
     try {
       const candidate = await readActivityAttendanceCandidate(db,eventId,lineUserId);
       if (!candidate.success) return candidate;
-      if (candidate.previous) return {success:true,code:'already_checked_in',data:{checked_at:candidate.previous.checked_at,attendance_count:storedAttendanceCount(candidate.previous.raw_payload)}};
+      if (candidate.previous) {
+        return await withNationality({
+          success: true,
+          code: 'already_checked_in',
+          data: {
+            display_name: candidate.registration.display_name,
+            checked_at: candidate.previous.checked_at,
+            attendance_count: storedAttendanceCount(candidate.previous.raw_payload)
+          }
+        });
+      }
       const party = registeredPartyCount(candidate.registration);
       if (party.kind==='invalid'||party.kind==='ambiguous') return {success:false,code:'registration_count_unavailable',message:'報名人數無法確認，請聯絡活動主辦單位。'};
       return {success:true,code:'ready',data:{registered_count:party.kind==='count'?party.count:null}};
@@ -2142,7 +2155,10 @@ async function submitActivityCheckin(request, db, env) {
   try {
     const candidate = await readActivityAttendanceCandidate(db, eventId, lineUserId);
     if (!candidate.success) return candidate;
-    if (candidate.previous) return await commitActivityAttendance(db,candidate,{actor:"line:"+lineUserId,source:"activity_self_qr",qrToken:token});
+    if (candidate.previous) {
+      const result = await commitActivityAttendance(db, candidate, { actor: "line:" + lineUserId, source: "activity_self_qr", qrToken: token });
+      return await withNationality(result);
+    }
     const party=registeredPartyCount(candidate.registration);
     if(party.kind==='invalid'||party.kind==='ambiguous')return {success:false,code:'registration_count_unavailable',message:'報名人數無法確認，請聯絡活動主辦單位。'};
     let attendanceCount=null;
@@ -2150,7 +2166,8 @@ async function submitActivityCheckin(request, db, env) {
       attendanceCount=payload.attendance_count;
       if(!Number.isSafeInteger(attendanceCount)||attendanceCount<1||attendanceCount>party.count)return {success:false,code:'invalid_attendance_count',message:'實到人數須為 1 至 '+party.count+' 人，請確認後再送出。'};
     }
-    return await commitActivityAttendance(db, candidate, { actor: "line:" + lineUserId, source: "activity_self_qr", qrToken: token, attendanceCount });
+    const result = await commitActivityAttendance(db, candidate, { actor: "line:" + lineUserId, source: "activity_self_qr", qrToken: token, attendanceCount });
+    return await withNationality(result);
   } catch { return { success: false, message: "暫時無法確認簽到結果，請稍後重試；不會重複核銷。" }; }
 }
 
@@ -2211,7 +2228,19 @@ function buildActivityCheckinHtml() {
 </head>
 <body><main class="app"><div class="card"><div class="logo">櫻</div><h1>活動簽到</h1><div class="muted">請使用 LINE 開啟本頁。系統只做活動出席記錄，不會贈點。</div><div id="event" class="event">讀取活動中...</div><div id="profile" class="profile" style="display:none"></div><div id="countPanel" hidden style="margin-top:16px"><label for="arrivalCount" style="display:block;font-weight:700">實到人數（包含本人）</label><div id="registeredCount" class="muted"></div><input id="arrivalCount" type="number" inputmode="numeric" min="1" step="1" style="width:100%;min-height:48px;font:inherit;padding:10px;border:1px solid #cbd5e1;border-radius:10px"></div><button id="checkBtn" class="btn" type="button" disabled>確認簽到</button><div id="status" class="status">正在確認 LINE 身分...</div></div></main>
 <script>
-const LIFF_ID="__SAKURA_LIFF_ID__";const qs=new URLSearchParams(location.search);const eventId=qs.get("event_id")||"";const token=qs.get("token")||"";let profile=null,idToken="";const $=id=>document.getElementById(id);const esc=v=>String(v??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));function setStatus(text,cls=""){const el=$("status");el.className="status "+cls;el.innerHTML=text}async function api(path,opt){const r=await fetch(path,opt||{});const j=await r.json();if(!j.success)throw new Error(j.message||"操作失敗");return j}async function init(){try{if(!window.liff)throw new Error("LIFF SDK 尚未載入，請從 LINE 開啟。");await liff.init({liffId:LIFF_ID});if(!liff.isLoggedIn()){liff.login({redirectUri:location.href});return;}profile=await liff.getProfile();try{idToken=liff.getIDToken()||""}catch(_){idToken=""}const j=await api("/api/activity-checkin?event_id="+encodeURIComponent(eventId)+"&token="+encodeURIComponent(token)+"&ts="+Date.now(),{headers:{Authorization:"Bearer "+idToken}});const e=j.event;$("event").innerHTML="<b>"+esc(e.title)+"</b><div class='muted'>"+esc([e.start_at,e.location].filter(Boolean).join("｜"))+"</div><div class='muted'>"+esc(e.description||"")+"</div>";$("profile").style.display="flex";$("profile").innerHTML=(profile.pictureUrl?"<img class='avatar' src='"+esc(profile.pictureUrl)+"'>":"<div class='avatar'></div>")+"<div><b>"+esc(profile.displayName||"LINE 使用者")+"</b><div class='muted'>身分已確認</div></div>";const pre=await api("/api/activity-checkin",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"preview",event_id:eventId,token,id_token:idToken})});if(pre.code==="already_checked_in"){const n=pre.data?.attendance_count;setStatus("<b>已完成簽到，不會重複核銷。</b>"+(n!=null?"<br>實到人數："+esc(n)+" 人":"")+"<br>時間："+esc(pre.data?.checked_at||""),"ok");$("checkBtn").textContent="已完成簽到";return;}const total=pre.data?.registered_count;if(total!=null){$("countPanel").hidden=false;$("registeredCount").textContent="報名人數："+total+" 人，請依實際到場人數調整。";$("arrivalCount").value=String(total);$("arrivalCount").max=String(total);}$("checkBtn").disabled=false;setStatus("請核對資料後按下確認簽到。")}catch(e){$("checkBtn").disabled=true;setStatus(esc(e.message),"bad")}}async function checkin(){const btn=$("checkBtn");btn.disabled=true;btn.textContent="簽到中...";try{const j=await api("/api/activity-checkin",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"confirm",event_id:eventId,token,id_token:idToken,...(!$("countPanel").hidden?{attendance_count:Number($("arrivalCount").value)}:{})})});setStatus("<b>"+esc(j.message||"簽到完成")+"</b><br>姓名："+esc(j.data&&j.data.display_name||profile&&profile.displayName||"LINE 使用者")+(j.data&&j.data.attendance_count!=null?"<br>實到人數："+esc(j.data.attendance_count)+" 人":"")+"<br>時間："+esc(j.data&&j.data.checked_at||""),"ok");$("arrivalCount").disabled=true;btn.textContent="已完成簽到"}catch(e){btn.disabled=false;btn.textContent="確認簽到";setStatus(esc(e.message),"bad")}}$("checkBtn").onclick=checkin;init();
+const LIFF_ID="__SAKURA_LIFF_ID__";const qs=new URLSearchParams(location.search);const eventId=qs.get("event_id")||"";const token=qs.get("token")||"";let profile=null,idToken="";const $=id=>document.getElementById(id);const esc=v=>String(v??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));function setStatus(text,cls=""){const el=$("status");el.className="status "+cls;el.innerHTML=text}
+function showCompletedCheckin(data, message) {
+  const name = data?.display_name || profile?.displayName || "LINE 使用者";
+  const nationality = data?.nationality || "名冊未提供";
+  const count = data?.attendance_count;
+  setStatus("<b>" + esc(message) + "</b><br>姓名：" + esc(name)
+    + "<br>國籍別：" + esc(nationality)
+    + (count != null ? "<br>實到人數：" + esc(count) + " 人" : "")
+    + "<br>時間：" + esc(data?.checked_at || ""), "ok");
+  $("arrivalCount").disabled = true;
+  $("checkBtn").textContent = "已完成簽到";
+}
+async function api(path,opt){const r=await fetch(path,opt||{});const j=await r.json();if(!j.success)throw new Error(j.message||"操作失敗");return j}async function init(){try{if(!window.liff)throw new Error("LIFF SDK 尚未載入，請從 LINE 開啟。");await liff.init({liffId:LIFF_ID});if(!liff.isLoggedIn()){liff.login({redirectUri:location.href});return;}profile=await liff.getProfile();try{idToken=liff.getIDToken()||""}catch(_){idToken=""}const j=await api("/api/activity-checkin?event_id="+encodeURIComponent(eventId)+"&token="+encodeURIComponent(token)+"&ts="+Date.now(),{headers:{Authorization:"Bearer "+idToken}});const e=j.event;$("event").innerHTML="<b>"+esc(e.title)+"</b><div class='muted'>"+esc([e.start_at,e.location].filter(Boolean).join("｜"))+"</div><div class='muted'>"+esc(e.description||"")+"</div>";$("profile").style.display="flex";$("profile").innerHTML=(profile.pictureUrl?"<img class='avatar' src='"+esc(profile.pictureUrl)+"'>":"<div class='avatar'></div>")+"<div><b>"+esc(profile.displayName||"LINE 使用者")+"</b><div class='muted'>身分已確認</div></div>";const pre=await api("/api/activity-checkin",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"preview",event_id:eventId,token,id_token:idToken})});if(pre.code==="already_checked_in"){showCompletedCheckin(pre.data,"已完成簽到，不會重複核銷。");return;}const total=pre.data?.registered_count;if(total!=null){$("countPanel").hidden=false;$("registeredCount").textContent="報名人數："+total+" 人，請依實際到場人數調整。";$("arrivalCount").value=String(total);$("arrivalCount").max=String(total);}$("checkBtn").disabled=false;setStatus("請核對資料後按下確認簽到。")}catch(e){$("checkBtn").disabled=true;setStatus(esc(e.message),"bad")}}async function checkin(){const btn=$("checkBtn");btn.disabled=true;btn.textContent="簽到中...";try{const j=await api("/api/activity-checkin",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"confirm",event_id:eventId,token,id_token:idToken,...(!$("countPanel").hidden?{attendance_count:Number($("arrivalCount").value)}:{})})});showCompletedCheckin(j.data,j.message||"簽到完成")}catch(e){btn.disabled=false;btn.textContent="確認簽到";setStatus(esc(e.message),"bad")}}$("checkBtn").onclick=checkin;init();
 </script></body></html>`;
 }
 function buildLiffLandingHtml(targetPath) {

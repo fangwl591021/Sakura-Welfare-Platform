@@ -40,6 +40,19 @@ const bytes = async response => new Uint8Array(await response.arrayBuffer());
 const sheet = async response => zipParts(await bytes(response)).get('xl/worksheets/sheet1.xml');
 const codes = xml => [...xml.matchAll(/<c r="A[0-9]+"[^>]*><is><t[^>]*>([0-9]+)<\/t>/g)].map(match => match[1]);
 
+test('native employee name is searchable and exports in its own column', async () => {
+  const f = fixture();
+  try {
+    f.sql.exec(readFileSync(new URL('../migrations/0059_employee_roster_native_name.sql', import.meta.url), 'utf8'));
+    f.sql.prepare('UPDATE employee_roster SET native_name=? WHERE employee_no=?').run('SYNTHETIC NATIVE', '000002');
+    const xml = await sheet(await f.call(new URLSearchParams({ format: 'xlsx', query: 'synthetic native' })));
+    assert.deepEqual(codes(xml), ['000002']);
+    assert.match(xml, /r="C2"[^>]*><is><t[^>]*>SYNTHETIC NATIVE</);
+  } finally {
+    f.sql.close();
+  }
+});
+
 test('XLSX includes all 1245 safe rows with text codes, three statuses, blank missing time and genuine Taipei date cells', async () => {
   const f = fixture();
   try {
@@ -52,14 +65,14 @@ test('XLSX includes all 1245 safe rows with text codes, three statuses, blank mi
     const parts = zipParts(await bytes(response)), xml = parts.get('xl/worksheets/sheet1.xml');
     assert.equal(codes(xml).length, 1245); assert.equal(codes(xml)[1244], '001245');
     assert.match(parts.get('xl/workbook.xml'), /sheet name="員工名冊"/);
-    for (const field of ['工號', '姓名', '廠別', '處別', '部門', '身分類別', '子站綁定', '最後確認（臺北）', '說明', '已綁定', '未綁定', '待確認']) assert.ok(xml.includes(field), field);
-    assert.match(xml, /r="H304" s="0"\/>/); // unbound row, true blank time
-    assert.match(xml, /r="F2" s="0"\/>/); // unspecified identity remains blank
+    for (const field of ['工號', '姓名', '外籍人員姓名', '廠別', '處別', '部門', '身分類別', '子站綁定', '最後確認（臺北）', '說明', '已綁定', '未綁定', '待確認']) assert.ok(xml.includes(field), field);
+    assert.match(xml, /r="I304" s="0"\/>/); // unbound row, true blank time
+    assert.match(xml, /r="G2" s="0"\/>/); // unspecified identity remains blank
     assert.match(xml, /<c r="B2" s="0" t="inlineStr"><is><t xml:space="preserve">=HYPERLINK/);
     assert.doesNotMatch([...parts.values()].join(''), /<f[ >]|<hyperlink|PRIVATE_|private-source|line_user_id|birthday_mmdd|U000000/);
-    const serial = Number(xml.match(/r="H2" s="2" t="n"><v>([^<]+)/)[1]);
+    const serial = Number(xml.match(/r="I2" s="2" t="n"><v>([^<]+)/)[1]);
     assert.ok(Math.abs(serial - (Date.UTC(2026,9,22,8,0,1)/86400000+25569)) < 1e-8);
-    assert.match(xml, /<pane ySplit="1"/); assert.match(xml, /autoFilter ref="A1:I1246"/);
+    assert.match(xml, /<pane ySplit="1"/); assert.match(xml, /autoFilter ref="A1:J1246"/);
     assert.equal(f.sql.prepare('SELECT total_changes() n').get().n, before);
   } finally { f.sql.close(); }
 });
@@ -75,7 +88,7 @@ test('export intersects search/factory/status, sorts the full filtered set both 
     assert.equal(codes(xml)[0], '000299'); assert.equal(codes(xml)[299], '000300');
     assert.equal(codes(await sheet(await f.call('format=xlsx')))[0], '000001');
     const empty = await f.call('format=xlsx&query=NO_MATCH'); assert.equal(empty.headers.get('X-Roster-Count'),'0');
-    assert.match(await sheet(empty), /dimension ref="A1:I1"/);
+    assert.match(await sheet(empty), /dimension ref="A1:J1"/);
     const chinese = await f.call('format=xlsx&query='+encodeURIComponent('測試員工1245'));
     assert.deepEqual(codes(await sheet(chinese)), ['001245']);
     for (const query of ['format=xlsx&status=forged','format=xlsx&sort=forged']) assert.equal((await f.call(query)).status,400);
@@ -102,7 +115,7 @@ test('identity type is an exact intersecting export filter over every matching r
     assert.deepEqual(codes(await sheet(await f.call(new URLSearchParams({format:'xlsx',identityType:'台灣-產學生'})))), students);
     const missing = await f.call(new URLSearchParams({format:'xlsx',identityType:'台灣%'}));
     assert.equal(missing.headers.get('X-Roster-Count'), '0');
-    assert.match(await sheet(missing), /dimension ref="A1:I1"/);
+    assert.match(await sheet(missing), /dimension ref="A1:J1"/);
     assert.equal((await f.call('format=xlsx')).headers.get('X-Roster-Count'), '1245');
     assert.equal(f.sql.prepare('SELECT total_changes() n').get().n, before);
   } finally { f.sql.close(); }

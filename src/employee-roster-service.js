@@ -83,6 +83,7 @@ export function buildEmployeeRosterProjection(rosterRows, memberRows) {
     return {
       employeeNo,
       name: text(roster?.employee_name),
+      nativeName: text(roster?.native_name),
       factory: text(roster?.factory),
       businessUnit: text(roster?.business_unit),
       departmentCode: text(roster?.department_code),
@@ -117,12 +118,18 @@ export async function handleEmployeeRosterGet(request, db) {
     return jsonResponse({ success: false, message: '員工名冊暫時無法讀取。' }, 503);
   }
   try {
-    const rosterRows = readResults(await db.prepare(`
+    const readRoster = nativeName => db.prepare(`
       SELECT employee_no, employee_name, factory, business_unit,
-             department_code, department_name, identity_type, source_row
+             department_code, department_name, identity_type, source_row${nativeName ? ', native_name' : ''}
       FROM employee_roster
       ORDER BY source_row ASC, employee_no ASC
-    `).all());
+    `).all();
+    let rosterRows;
+    try { rosterRows = readResults(await readRoster(true)); }
+    catch (error) {
+      if (!/no such column:\s*(?:[\w]+\.)?native_name\b/i.test(String(error?.message || ''))) throw error;
+      rosterRows = readResults(await readRoster(false));
+    }
     const memberRows = readResults(await db.prepare(`
       SELECT employee_no, line_user_id, member_type, status, bind_status, verified_at
       FROM welfare_members
@@ -134,13 +141,13 @@ export async function handleEmployeeRosterGet(request, db) {
     if (!['', 'bound', 'unbound', 'review'].includes(filters.status) || !['', 'asc', 'desc'].includes(filters.sortDirection)) return jsonResponse({ success: false, message: '匯出條件無效，請重新選擇篩選與排序。' }, 400);
     const rows = selectEmployeeRosterRows(projection.rows, filters);
     const workbook = buildRosterWorkbook(
-      ['工號', '姓名', '廠別', '處別', '部門', '身分類別', '子站綁定', '最後確認（臺北）', '說明'],
+      ['工號', '姓名', '外籍人員姓名', '廠別', '處別', '部門', '身分類別', '子站綁定', '最後確認（臺北）', '說明'],
       rows.map(row => {
         const epoch = rosterVerifiedTimestamp(row.verifiedAt);
         const time = epoch === null ? '' : { number: epoch / 86400000 + 25569 + 8 / 24, date: true };
-        return [row.employeeNo, row.name, row.factory, row.businessUnit, [row.departmentCode, row.departmentName].filter(Boolean).join(' '), row.identityType, row.statusLabel, time, row.reason];
+        return [row.employeeNo, row.name, row.nativeName, row.factory, row.businessUnit, [row.departmentCode, row.departmentName].filter(Boolean).join(' '), row.identityType, row.statusLabel, time, row.reason];
       }),
-      { sheetName: '員工名冊', columnWidths: [16, 18, 18, 26, 40, 18, 16, 24, 42] }
+      { sheetName: '員工名冊', columnWidths: [16, 18, 36, 18, 26, 40, 18, 16, 24, 42] }
     );
     const stamp = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 19).replace(/[-:T]/g, '');
     return new Response(workbook, { headers: {

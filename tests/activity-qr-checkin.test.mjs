@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { coverFixture } from "./activity-cover.test.mjs";
 import { handleActivityQrCheckin } from "../src/activity-qr-checkin-service.js";
 import { readActivityAttendanceCandidate, commitActivityAttendance, registeredPartyCount, storedAttendanceCount } from "../src/activity-attendance-service.js";
+import { readActivityEmployeeNationality } from "../src/activity-audience.js";
 import { checkinByActivityKeyword } from "../src/activity-keyword-checkin.js";
 const source = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
 const extractSource = source.slice(source.indexOf("function extractLineUserIdFromQr("), source.indexOf("\nfunction ", source.indexOf("function extractLineUserIdFromQr(") + 10));
@@ -98,7 +99,7 @@ test("legacy QR rejects claimed UID and requires verified LINE plus registration
   const match = source.slice(source.indexOf("async function submitActivityCheckin("), source.indexOf("function buildActivityCheckinAdminHtml("));
   let identity = null;
   const submit = vm.runInNewContext("(" + match.trim() + ")", { verifyActivityLineIdentity: async () => identity, readActivityAttendanceCandidate, commitActivityAttendance, registeredPartyCount, storedAttendanceCount,
-    ensureEmployeeBindingOnAccess: async () => ({ state: 'bound' }), handleEmployeeBindingPullMother: async () => ({}) });
+    readActivityEmployeeNationality, ensureEmployeeBindingOnAccess: async () => ({ state: 'bound' }), handleEmployeeBindingPullMother: async () => ({}) });
   const f = await qrFixture(); const request = () => new Request("https://activity.test/api/activity-checkin", { method: "POST", body: JSON.stringify({ event_id: "event-1", token: "original-qr", line_user_id: QR_USER }) });
   try {
     assert.equal((await submit(request(), f.env.DB, {})).success, false); assert.equal(f.count(), 0);

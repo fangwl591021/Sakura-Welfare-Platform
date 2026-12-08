@@ -140,6 +140,26 @@ test('partial roster values fill only available values and never fabricate depar
   } finally { f.sqlite.close(); }
 });
 
+test('a form with employee number shows Chinese and native names in the employee’s own name field', async () => {
+  const f = rosterDatabase();
+  try {
+    f.sqlite.exec(readFileSync(new URL('../migrations/0059_employee_roster_native_name.sql', import.meta.url), 'utf8'));
+    f.sqlite.prepare('UPDATE employee_roster SET native_name=?').run('SYNTHETIC NATIVE');
+    const namedForm = { fields: [
+      { id: 'self', label: '姓名', type: 'text' },
+      { id: 'number', label: '工號', type: 'text' },
+      { id: 'relative', label: '眷屬姓名', type: 'text' }
+    ] };
+    assert.deepEqual(await readActivityRosterPrefill(f.db, member, namedForm), {
+      number: '0001', self: expected.name + '（SYNTHETIC NATIVE）'
+    });
+    f.sqlite.prepare('UPDATE employee_roster SET employee_name=?, native_name=?').run('王○明', '');
+    assert.deepEqual(await readActivityRosterPrefill(f.db, member, namedForm), { number: '0001' });
+  } finally {
+    f.sqlite.close();
+  }
+});
+
 test('authenticated new-form GET exposes only this employee and ignores query employee numbers', async () => {
   const f = await registrationFixture();
   try {
@@ -154,6 +174,22 @@ test('authenticated new-form GET exposes only this employee and ignores query em
     const other = await (await f.get('', 'another-member')).json();
     assert.deepEqual(other.prefill, { department: '另一名冊部門', name: '另一名冊員工', employee_no: '0002' });
   } finally { f.sqlite.close(); }
+});
+
+test('authenticated registration returns bilingual prefill without creating a registration', async () => {
+  const f = await registrationFixture();
+  try {
+    f.sqlite.exec(readFileSync(new URL('../migrations/0059_employee_roster_native_name.sql', import.meta.url), 'utf8'));
+    f.sqlite.prepare('UPDATE employee_roster SET native_name=? WHERE employee_no=?').run('SYNTHETIC NATIVE', '0001');
+    const response = await f.get('&employee_no=0002');
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.prefill.name, expected.name + '（SYNTHETIC NATIVE）');
+    assert.equal(result.prefill.employee_no, '0001');
+    assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM welfare_activity_registrations').get().n, 0);
+  } finally {
+    f.sqlite.close();
+  }
 });
 
 test('invalid LINE identity cannot query roster or receive an employee prefill', async () => {

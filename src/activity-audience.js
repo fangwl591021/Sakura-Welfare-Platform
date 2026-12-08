@@ -44,6 +44,17 @@ export async function readActivityEmployeeNo(db, lineUserId) {
   }
 }
 
+export async function readActivityEmployeeNationality(db, lineUserId) {
+  try {
+    const row = await db.prepare(`SELECT trim(identity_type) AS nationality
+      FROM employee_roster WHERE trim(employee_no) = (${verifiedEmployeeSql})`).bind(lineUserId).first();
+    return row?.nationality || null;
+  } catch {
+    // Roster display is optional and must not change a successful check-in result.
+    return null;
+  }
+}
+
 // In writes the activity's serialized audience and the employee binding must
 // still match the checks performed at the start of the request.
 export function activityEmployeeWriteGuard(event, lineUserId, employeeNo) {

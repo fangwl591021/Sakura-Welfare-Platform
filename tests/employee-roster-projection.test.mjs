@@ -136,7 +136,7 @@ test('the response whitelists roster display fields and never exposes birthdays,
   const roster = [master('0001', { birthday: '2000-03-04', birthday_mmdd: '0304', line_user_id: uid(9), role: 'admin' })];
   const result = project([member()], roster);
   assert.deepEqual(Object.keys(result.rows[0]).sort(), [
-    'employeeNo', 'name', 'factory', 'businessUnit', 'departmentCode', 'departmentName',
+    'employeeNo', 'name', 'nativeName', 'factory', 'businessUnit', 'departmentCode', 'departmentName',
     'identityType', 'sourceRow', 'status', 'statusLabel', 'reason', 'verifiedAt',
   ].sort());
   const encoded = JSON.stringify(result);
