@@ -9,13 +9,23 @@ export const activityCoverStyles = `<style>
   #ac-cover input[type=file]{width:100%;max-width:100%;font:inherit}#ac-preview{display:block;width:100%;max-height:400px;object-fit:contain;margin:12px 0}
   #ac-cover p{font-size:14px;line-height:1.6;overflow-wrap:anywhere}.ac-actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.ac-actions a{color:#1661ab}
   #ac-cover [hidden]{display:none!important}
+  .activity-save-actions{display:flex;flex-wrap:wrap;gap:8px}
+  #activity-save-status{margin:0;line-height:1.6;overflow-wrap:anywhere}
+  #activity-save-status:not(:empty){margin-top:8px}
+  #activity-save-status[data-state=error]{color:#9f1239;font-weight:700}
 </style>`;
 
 export const installActivityCover = String.raw`function installActivityCover(headers) {
   const form = document.getElementById("eventForm"), el = id => document.getElementById("ac-" + id);
   const urlField = form.elements.namedItem("cover_image_url"), keyField = form.elements.namedItem("cover_image_key");
+  const saveMessage = document.getElementById("activity-save-status");
   let pending = null, preview = "", sequence = 0, converting = false, saving = false, pdfModule;
   const status = text => { el("status").textContent = text; };
+  function saveStatus(message, state = "") {
+    saveMessage.textContent = message;
+    saveMessage.dataset.state = state;
+    if (state === "error") saveMessage.scrollIntoView({ block: "nearest" });
+  }
   function picture(url) {
     if (preview) { URL.revokeObjectURL(preview); preview = ""; }
     el("preview").hidden = !url; el("remove").hidden = !url;
@@ -23,6 +33,7 @@ export const installActivityCover = String.raw`function installActivityCover(hea
   }
   function reset(event = {}) {
     sequence++; converting = false; pending = null; el("file").value = ""; el("login").hidden = true;
+    saveStatus("");
     urlField.value = event.cover_image_url || ""; keyField.value = event.cover_image_key || "";
     let restricted = false;
     try { const scope = JSON.parse(event.audience_scope); restricted = scope?.mode === "restricted" || scope?.includes?.("restricted"); } catch {}
@@ -109,20 +120,31 @@ export const installActivityCover = String.raw`function installActivityCover(hea
   const originalFill = window.fill;
   window.fill = function(event) { originalFill(event); reset(event); };
   form.addEventListener("reset", () => reset());
+  form.addEventListener("invalid", event => {
+    saveStatus(event.target.name === "title" && event.target.validity.valueMissing
+      ? "請填寫活動名稱。" : event.target.validationMessage, "error");
+  }, true);
   const originalSubmit = form.onsubmit;
   form.onsubmit = async event => {
     event.preventDefault(); if (saving) return;
-    saving = true; const current = sequence; status("正在儲存活動…");
+    saving = true; const current = sequence; saveStatus("正在儲存活動…");
     try {
       await prepare();
-      if (current !== sequence) throw new Error("活動或封面已切換，未送出儲存。");
+      if (current !== sequence) return;
       const result = await originalSubmit(event);
-      if (current === sequence) {
-        if (result?.data?.event?.id) form.elements.namedItem("id").value = result.data.event.id;
-        status("活動與封面已儲存。");
-      }
+      if (current !== sequence) return;
+      const idField = form.elements.namedItem("id");
+      if (result?.data?.event?.id) idField.value = result.data.event.id;
+      const refreshed = await window.load(idField.value).then(() => true, () => false);
+      if (current === sequence) saveStatus(refreshed ? "活動已儲存。" : "活動已儲存，活動列表暫時無法更新。");
     }
-    catch (error) { if (current === sequence) status(error.message || "儲存失敗，請稍後重試。"); }
+    catch (error) {
+      if (current !== sequence) return;
+      const connectionError = ["TimeoutError", "AbortError", "TypeError", "SyntaxError"].includes(error.name);
+      saveStatus(connectionError
+        ? "未收到儲存結果，請先查看活動列表再重試。已填內容已保留。"
+        : error.message || "儲存失敗，請稍後再試。", "error");
+    }
     finally { saving = false; }
   };
   window.addEventListener("pagehide", () => { sequence++; if (preview) URL.revokeObjectURL(preview); });
