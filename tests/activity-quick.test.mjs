@@ -247,5 +247,30 @@ test('December 19 template, independent rehearsal and draft through the isolated
   assert.equal(result.counts[0].actual,6);
   assert.equal((await call(draftApi,{...rehearsal,entries:Array(21).fill(rehearsal.entries[0])})).status,400);
   assert.deepEqual(await snapshot(),updated);
+  // Only isolated D1 receives the fixture. The browser must export a single household
+  // even when several tickets in the frozen family roster have won.
+  await sql(migration('0056_activity_lottery'));
+  await sql('CREATE TABLE IF NOT EXISTS welfare_members(line_user_id,employee_no,member_type,status,bind_status)');
+  await db.prepare("INSERT INTO welfare_activity_registrations VALUES('reg-test',?,'test-line-fake','範例員工',1,?,?,?)")
+    .bind(draft.id,JSON.stringify(schema),JSON.stringify(rehearsal.entries[0].answers),'2026-12-14 09:25:00').run();
+  await db.prepare("INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,raw_payload) VALUES('att-test',?,'test-line-fake',?)")
+    .bind(draft.id,JSON.stringify({attendance_count:4})).run();
+  await db.prepare('INSERT INTO welfare_activity_lotteries VALUES(?,1,?)').bind(draft.id,JSON.stringify({
+    mode:'with_family',roster:[['reg-test','範例員工',4,4]],prizes:[{id:'example',name:'測試禮券'}],
+    winners:[{ticket:0,prizeId:'example',status:'claimed'},{ticket:3,prizeId:'example',status:'drawn'}]
+  })).run();
+  const beforeDownload=await snapshot();
+  await desktop.getByText('收合預覽',{exact:true}).click();
+  await desktop.getByText('匯出預覽',{exact:true}).click();
+  await desktop.getByText('眷屬 3｜測試禮券（待領獎，0001-3）',{exact:true}).waitFor();
+  for (const format of ['xlsx','csv']) {
+    const [file]=await Promise.all([desktop.waitForEvent('download'),desktop.locator('[data-roster-format='+format+']').click()]);
+    assert.match(file.suggestedFilename(),/報名簽到表與中獎名單/);
+    const bytes=readFileSync(await file.path());
+    for(const value of ['眷屬 3｜測試禮券','測試禮券（已領獎，0001）'])assert.ok(bytes.includes(Buffer.from(value)));
+    if(format==='xlsx')assert.ok(bytes.includes(Buffer.from('xl/worksheets/sheet2.xml')));
+    assert.ok(!bytes.includes(Buffer.from('test-line-fake')));
+  }
+  assert.deepEqual(await snapshot(),beforeDownload);
   assert.deepEqual(errors,[]);assert.deepEqual(outbound,[]);
 });

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fixture, familyForm, validAnswers } from "./activity-form.test.mjs";
 import { buildActivityRosterCsv, buildActivityRosterPrint, buildActivityRosterXlsx } from "../src/activity-roster-export.js";
 
@@ -161,6 +162,86 @@ function zipParts(bytes) {
   assert.equal(view.getUint32(bytes.length - 22, true), 0x06054b50);
   return files;
 }
+
+test('the frozen registration owns all family prizes across preview, CSV and Excel even with identical LINE names', async t => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  for (const migration of ['0035_employee_roster.sql', '0059_employee_roster_native_name.sql', '0056_activity_lottery.sql']) {
+    f.sqlite.exec(readFileSync(new URL('../migrations/' + migration, import.meta.url), 'utf8'));
+  }
+  for (const [id, number, name, total] of [['first','0001','測試甲',1],['second','0002','測試乙',4],['third','0003','測試丙',1]]) {
+    insert(f, id, {...sample, answers_json:JSON.stringify({...validAnswers, name, employee_no:number, total,
+      children:total===4?2:0, adults:total===4?1:0, gifts:1})});
+    f.sqlite.prepare("INSERT INTO employee_roster(employee_no,employee_name,identity_type) VALUES(?,?,'台灣')").run(number,name);
+    f.sqlite.prepare("INSERT INTO welfare_members(line_user_id,employee_no,member_type,status,bind_status) VALUES(?,?,'employee','active','bound')").run('synthetic-'+id,number);
+    f.sqlite.prepare("INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,checked_at,raw_payload) VALUES(?,'event-1',?,'2026-12-19 15:30:00',?)")
+      .run('attendance-'+id,'synthetic-'+id,JSON.stringify({attendance_count:total}));
+  }
+  // Draw order intentionally differs from the registration export order.
+  const state = {mode:'with_family', includeOverAttendance:false,
+    roster:[['second','同名',4,4],['first','同名',1,1],['third','同名',1,1]],
+    prizes:[{id:'p1',name:'頭獎'},{id:'p2',name:'二獎'},{id:'p3',name:'三獎'}],
+    winners:[{ticket:0,prizeId:'p1',status:'claimed'}, {ticket:1,prizeId:'p2',status:'drawn'},
+      {ticket:2,prizeId:'p3',status:'absent',reason:'private-reason'}, {ticket:3,prizeId:'p3',status:'drawn'},
+      {ticket:4,prizeId:'p2',status:'claimed'}]};
+  f.sqlite.prepare("INSERT INTO welfare_activity_lotteries VALUES('event-1',1,?)").run(JSON.stringify(state));
+  f.sqlite.prepare("INSERT INTO welfare_activity_lotteries VALUES('other-event',1,?)").run(JSON.stringify({...state,prizes:[{id:'p1',name:'其他活動'}]}));
+  f.sqlite.exec('PRAGMA query_only=ON');
+  const preview=await (await f.call(path('preview'))).json();
+  assert.equal(preview.total,3);
+  assert.deepEqual(preview.headers.slice(8,10),['本人中獎','眷屬中獎']);
+  assert.deepEqual(preview.lines.map(line=>line.slice(8,10)),[
+    ['二獎（已領獎，0002）',''],
+    ['頭獎（已領獎，0001）','眷屬 1｜二獎（待領獎，0001-1）、眷屬 3｜三獎（待領獎，0001-3）'],
+    ['','']
+  ]);
+  assert.equal(preview.lines[1][6],'測試乙');
+  assert.equal(preview.lines.reduce((sum,row)=>sum+row[5],0),6);
+  const csvResponse=await f.call(path('csv'));
+  const csv=await csvResponse.text();
+  assert.equal(csv.trim().split('\r\n').length,4);
+  assert.ok(csv.split('\r\n')[2].includes(preview.lines[1][9]));
+  const response=await f.call(path('xlsx'));
+  assert.match(decodeURIComponent(response.headers.get('content-disposition')), /報名簽到表與中獎名單/);
+  const bytes=new Uint8Array(await response.arrayBuffer()), sheets=zipParts(bytes);
+  assert.match(sheets.get('xl/workbook.xml'),/報名出席名單.*中獎名單/);
+  const main=sheets.get('xl/worksheets/sheet1.xml'), winners=sheets.get('xl/worksheets/sheet2.xml');
+  assert.ok(main.includes(preview.lines[1][9]));
+  assert.equal((main.match(/<row /g)||[]).length,4);
+  assert.equal((winners.match(/<row /g)||[]).length,5);
+  assert.match(winners,/測試乙.*眷屬 3.*三獎.*0001-3.*待領獎/);
+  for(const output of [JSON.stringify(preview),csv,main,winners]){
+    assert.doesNotMatch(output,/其他活動|0001-2|private-reason|synthetic-|registration_id|line_user_id/);
+  }
+  assert.ok(f.queries.every(q=>/^SELECT/i.test(q)));
+  if (process.env.LOTTERY_ROSTER_OUTPUT) {
+    writeFileSync(join(process.env.LOTTERY_ROSTER_OUTPUT,'activity-winners-demo.xlsx'),bytes);
+    writeFileSync(join(process.env.LOTTERY_ROSTER_OUTPUT,'activity-winners-demo.csv'),'\uFEFF'+csv);
+  }
+});
+
+test('no draw keeps the original layout, employee-only draws ignore family size, invalid awards never guess a registration', async t=>{
+  const f=fixture();
+  t.after(()=>f.sqlite.close());
+  f.sqlite.exec(readFileSync(new URL('../migrations/0056_activity_lottery.sql',import.meta.url),'utf8'));
+  insert(f,'one'); insert(f,'two');
+  const save=state=>f.sqlite.prepare("INSERT OR REPLACE INTO welfare_activity_lotteries VALUES('event-1',1,?)").run(JSON.stringify(state));
+  save({mode:'with_family',roster:null,winners:[],trial:[{ticket:0}]});
+  const sheets=zipParts(new Uint8Array(await (await f.call(path('xlsx'))).arrayBuffer()));
+  assert.ok(!sheets.has('xl/worksheets/sheet2.xml'));
+  assert.doesNotMatch(sheets.get('xl/worksheets/sheet1.xml'),/眷屬中獎/);
+  const drawn={mode:'employee_only',roster:[['one','A',6,4],['two','B',1,1]],prizes:[{id:'p',name:'員工獎'}],
+    winners:[{ticket:1,prizeId:'p',status:'drawn'}]};
+  save(drawn);
+  const preview=async()=> (await f.call(path('preview'))).json();
+  assert.equal((await preview()).lines[1][8],'員工獎（待領獎，0002）');
+  drawn.mode='with_family';drawn.winners[0].ticket=4;save(drawn);
+  assert.equal((await preview()).lines[1][8],'員工獎（待領獎，0002）');
+  save({...drawn,includeOverAttendance:true});
+  assert.equal((await preview()).lines[0][9],'眷屬 4｜員工獎（待領獎，0001-4）');
+  drawn.roster[1][0]='missing';save(drawn);
+  for (const format of ['preview','xlsx','csv'])assert.equal((await f.call(path(format))).status,503);
+});
 
 test('Excel and CSV export recorded actual attendance without inferring or changing legacy records', async () => {
   const f = fixture();

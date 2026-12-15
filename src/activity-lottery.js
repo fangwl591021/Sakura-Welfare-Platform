@@ -1,3 +1,4 @@
+import { summarize, ticketInfo } from './activity-lottery-tickets.js';
 import { activityScopeSql, editorCanReadEvent, readBoundedAdminJson } from './editor-access.js';
 import { buildRosterWorkbook } from './activity-roster-xlsx.js';
 import { csvCell } from './activity-roster-export.js';
@@ -30,19 +31,6 @@ const selectRoster = `SELECT json_group_array(json_array(id, name, attendance, r
   ORDER BY c.checked_at, r.id
 )`;
 
-function summarize(roster, mode, includeOverAttendance) {
-  let people = 0, unknown = 0;
-  const ends = roster.map(([, , attendance, registered]) => {
-    if (mode === 'employee_only') return ++people;
-    if (attendance == null) unknown++;
-    const actual = attendance ?? 1;
-    // Older check-ins stored under the old cap have no registration snapshot.
-    people += includeOverAttendance ? actual : Math.min(actual, registered ?? actual);
-    return people;
-  });
-  return { groups: roster.length, people, companions: people - roster.length, unknown, ends };
-}
-
 function randomIndex(size) {
   if (!Number.isInteger(size) || size < 1 || size > 0x100000000) throw new RangeError('Invalid lottery size');
   const sample = new Uint32Array(1), limit = 0x100000000 - (0x100000000 % size);
@@ -61,18 +49,6 @@ function drawTickets(size, count, blocked) {
     chosen.push(index);
   }
   return chosen;
-}
-
-function ticketInfo(roster, ends, ticket) {
-  let start = 0, end = ends.length - 1;
-  while (start < end) {
-    const mid = Math.floor((start + end) / 2);
-    if (ticket < ends[mid]) end = mid;
-    else start = mid + 1;
-  }
-  const name = roster[start][1], ordinal = ticket - (ends[start - 1] ?? 0);
-  const suffix = ordinal ? '-' + ordinal : '';
-  return { label: name + suffix, code: String(start + 1).padStart(4, '0') + suffix, ordinal };
 }
 
 function blockedTickets(state, prizeId) {

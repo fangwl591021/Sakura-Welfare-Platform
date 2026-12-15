@@ -489,7 +489,8 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
       };
       actions.append(button);
     }
-    root.append(actions, message, preview);
+    const note = node("p", "正式開獎後，Excel 和 CSV 會在員工那一列標示本人與眷屬中獎的獎項、編號及領獎狀態。Excel 另附「中獎名單」工作表。");
+    root.append(actions, note, message, preview);
   }
   function lock(value) { busy = value; $af("af-controls").disabled = value; select.disabled = value; }
   function resetRoster(message, id = "") {

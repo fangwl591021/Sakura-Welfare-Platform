@@ -1,5 +1,6 @@
 import { buildRosterWorkbook } from './activity-roster-xlsx.js';
 import { readActivityRosterIdentities } from './activity-roster-identity.js';
+import { resolveTicket, summarize } from './activity-lottery-tickets.js';
 
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const answerText = value => Array.isArray(value) ? value.join("、") : String(value ?? "");
@@ -39,11 +40,56 @@ export function csvCell(value) {
   return '"' + text.replaceAll('"', '""') + '"';
 }
 
+// Draws use the order and family sizes frozen at the first official draw.
+// A current roster's row number, LINE name or updated headcount is not a ticket key.
+async function attachAwards(db, eventId, rows) {
+  let record;
+  try {
+    record = await db.prepare('SELECT state_json FROM welfare_activity_lotteries WHERE event_id=?').bind(eventId).first();
+  } catch (error) {
+    // Older installations without the lottery migration still have normal registrations.
+    if (/no such table:\s*(?:main\.)?welfare_activity_lotteries\b/i.test(error.message)) return;
+    throw error;
+  }
+  if (!record) return;
+  const state = JSON.parse(record.state_json);
+  if (!Array.isArray(state.winners)) throw new Error('Missing draw results');
+  if (!state.winners.length) return;
+  const { roster, mode, includeOverAttendance } = state;
+  if (!Array.isArray(roster) || !['employee_only','with_family'].includes(mode)) throw new Error('Invalid draw roster');
+  const { ends, people } = summarize(roster, mode, includeOverAttendance);
+  const registrations = new Map(rows.map(row => [row.registration_id, row]));
+  const prizes = new Map(state.prizes.map(prize => [prize.id, prize.name]));
+  for (const winner of state.winners) {
+    if (winner.status === 'absent') continue;
+    if (!['drawn','claimed'].includes(winner.status) || !Number.isSafeInteger(winner.ticket) ||
+        winner.ticket < 0 || winner.ticket >= people || !prizes.has(winner.prizeId)) throw new Error('Invalid award');
+    const { registrationId, ordinal, code } = resolveTicket(roster, ends, winner.ticket);
+    const row = registrations.get(registrationId);
+    if (!row) throw new Error('Missing winner registration');
+    (row.awards ??= []).push({
+      ordinal, code, prize: prizes.get(winner.prizeId), status: winner.status === 'claimed' ? '已領獎' : '待領獎'
+    });
+  }
+}
+
+function awardColumns(awards = []) {
+  const self = [], family = [];
+  for (const award of awards) {
+    const text = award.prize + '（' + award.status + '，' + award.code + '）';
+    if (award.ordinal) family.push('眷屬 ' + award.ordinal + '｜' + text);
+    else self.push(text);
+  }
+  return [self.join('、'), family.join('、')];
+}
+
 function rosterTable(rows, limit = rows.length) {
   const entries = entriesFrom(rows), columns = new Map();
   for (const entry of entries) for (const field of entry.fields) columns.set(fieldKey(field), field.label);
   const labels = [...columns.values()];
   const fixedHeaders = ["序號", "LINE 顯示名稱", "報名時間（台北）", "出席狀況", "簽到時間（臺北）", "實到人數", "名冊姓名", "國籍別"];
+  const awards = rows.some(row => row.awards?.length);
+  if (awards) fixedHeaders.push('本人中獎', '眷屬中獎');
   const used = new Set([...fixedHeaders, "簽到／簽名"]);
   const answerHeaders = labels.map((label, i) => {
     let unique = String(label), suffix = i + 1;
@@ -52,7 +98,8 @@ function rosterTable(rows, limit = rows.length) {
   });
   const headers = [...fixedHeaders, ...answerHeaders, "簽到／簽名"];
   const lines = entries.slice(0, limit).map((entry, i) => [i + 1, entry.name, entry.time, entry.attendance, timestamp(entry.checkedAt),
-    entry.actualCount, entry.employeeName, entry.nationality, ...[...columns.keys()].map(key => entry.values.get(key) ?? ""), ""]);
+    entry.actualCount, entry.employeeName, entry.nationality, ...(awards ? awardColumns(rows[i].awards) : []),
+    ...[...columns.keys()].map(key => entry.values.get(key) ?? ""), ""]);
   return { headers, lines, entries };
 }
 
@@ -79,7 +126,21 @@ export function buildActivityRosterXlsx(rows) {
     lines[i][4] = serial(entries[i].checkedAt);
     if (entries[i].actualCount !== '') lines[i][5] = { number: entries[i].actualCount };
   }
-  return buildRosterWorkbook(headers, lines, { columnWidths: [8, 26, 26, 14, 26, 26, 36, 14] });
+  const columnWidths = [8, 26, 26, 14, 26, 26, 36, 14];
+  const winners = [];
+  rows.forEach((row, i) => {
+    for (const award of row.awards || []) {
+      winners.push([{number:i+1}, entries[i].employeeName || entries[i].name, entries[i].name,
+        award.ordinal ? '眷屬 ' + award.ordinal : '員工本人', award.prize, award.code, award.status]);
+    }
+  });
+  const extraSheets = [];
+  if (winners.length) {
+    columnWidths.push(38, 60);
+    extraSheets.push({ sheetName:'中獎名單', headers:['報名表序號','所屬員工','LINE 顯示名稱','中獎身分','獎項','抽獎編號','領獎狀態'],
+      rows:winners, columnWidths:[16,36,26,16,36,18,16] });
+  }
+  return buildRosterWorkbook(headers, lines, { columnWidths, extraSheets });
 }
 
 export function buildActivityRosterPrint(event, rows) {
@@ -97,12 +158,20 @@ ${entries.map((entry, i) => `<tr><td>${i + 1}</td><td>${e(entry.name)}<div class
 
 // Called only after the existing activity administrator authorization and event lookup.
 export async function exportActivityRoster(db, event, format) {
-  const rows = await db.prepare(`SELECT r.line_user_id, r.display_name, r.schema_json, r.answers_json, r.created_at, c.id AS checkin_id, c.checked_at, c.raw_payload AS checkin_payload
+  const rows = await db.prepare(`SELECT r.id AS registration_id, r.line_user_id, r.display_name, r.schema_json, r.answers_json, r.created_at, c.id AS checkin_id, c.checked_at, c.raw_payload AS checkin_payload
     FROM welfare_activity_registrations r LEFT JOIN welfare_activity_checkins c ON c.event_id=r.event_id AND c.line_user_id=r.line_user_id
     WHERE r.event_id = ? ORDER BY r.created_at ASC, r.id ASC LIMIT 10001`).bind(event.id).all();
   if (rows.results.length > 10000) return new Response(JSON.stringify({ success: false, message: "報名名冊超過 10,000 筆，請聯絡管理員分批匯出，未下載不完整名冊。" }), { status: 413, headers: { "Content-Type": "application/json;charset=UTF-8", "Cache-Control": "no-store" } });
+  if (format !== 'print') {
+    try { await attachAwards(db, event.id, rows.results); }
+    catch {
+      return Response.json({success:false, message:'無法核對此活動的中獎名單，請重新載入並確認抽獎結果。'},
+        {status:503,headers:{'Cache-Control':'no-store'}});
+    }
+  }
   const extension = format === 'xlsx' ? 'xlsx' : format === 'csv' ? 'csv' : 'html';
-  const filename = (String(event.title).replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, "_").slice(0, 70) || "activity") + "-報名簽到表." + extension;
+  const suffix = rows.results.some(row => row.awards?.length) ? '-報名簽到表與中獎名單.' : '-報名簽到表.';
+  const filename = (String(event.title).replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, "_").slice(0, 70) || "activity") + suffix + extension;
   let body;
   try {
     if (format === 'print') body = buildActivityRosterPrint(event, rows.results);
