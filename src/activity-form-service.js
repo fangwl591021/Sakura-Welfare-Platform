@@ -125,7 +125,7 @@ async function adminRequest(request, env, deps) {
   }
   if (request.method === "GET" && url.searchParams.has("export")) {
     const format = url.searchParams.get("export");
-    if (!["xlsx", "csv", "print"].includes(format)) return json({ success: false, message: "不支援的名冊格式。" }, 400);
+    if (!["xlsx", "csv", "print", "preview"].includes(format)) return json({ success: false, message: "不支援的名冊格式。" }, 400);
     return exportActivityRoster(db, event, format);
   }
   if (request.method === "POST" && body.action === "generate") {

@@ -36,6 +36,7 @@ td:first-child{min-width:160px;font-weight:650;overflow-wrap:anywhere}td:last-ch
 <script>
 const q=id=>document.getElementById(id);
 const embedded=new URLSearchParams(location.search).get('embedded')==='1';
+if(new URLSearchParams(location.search).get('filter')==='all')q('filter').value='all';
 const calendar='/activity-checkin-admin';
 const api='/admin-api/activity-checkin?view=history';
 const titles={active:'啟用',draft:'草稿',closed:'關閉',archived:'已隱藏'};
@@ -122,7 +123,15 @@ function render(events){
     buttons.className='actions';copyButton.type='button';visibilityButton.type='button';
     copyButton.onclick=()=>copy(event,copyButton);
     visibilityButton.onclick=()=>changeVisibility(event,visibilityButton);
-    buttons.append(link('編輯',event.id),copyButton,visibilityButton);operations.append(buttons);row.append(operations);
+    buttons.append(link('編輯',event.id),copyButton,visibilityButton);
+    if(event.status!=='archived'){
+      for(const [view,label] of [['quick','快速建立'],['practice','獨立測試']]){
+        const entry=link(label,event.id);
+        entry.href=calendar+'?view='+view+'&event_id='+encodeURIComponent(event.id)+(embedded?'&embedded=1':'');
+        buttons.append(entry);
+      }
+    }
+    operations.append(buttons);row.append(operations);
     return row;
   }));
 }

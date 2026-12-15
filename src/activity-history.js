@@ -1,4 +1,20 @@
 import { activityScopeSql, readBoundedAdminJson } from './editor-access.js';
+import { normalizeRegistrationWindow } from './activity-registration-window.js';
+
+function quickDraft(input) {
+  const title = typeof input?.title === 'string' && input.title.trim();
+  if (!title || title.length > 150) throw Error('請填寫新活動名稱，最多 150 字。');
+  const pair = (start, end, label) => {
+    if (!start || !end) throw Error('請填寫' + label + '起訖時間。');
+    try {
+      const window = normalizeRegistrationWindow({registration_start_at:start, registration_end_at:end});
+      return [window.registration_start_at, window.registration_end_at];
+    } catch { throw Error(label + '時間無效，結束時間須晚於開始時間。'); }
+  };
+  if (!Number.isSafeInteger(input.revision) || input.revision < 1) throw Error('請重新選擇已設定報名表的範本。');
+  return [title, ...pair(input.start_at,input.end_at,'活動'), ...pair(input.checkin_start_at,input.checkin_end_at,'簽到'),
+    ...pair(input.registration_start_at,input.registration_end_at,'報名')];
+}
 
 const pageSize = 25;
 const reply = (body,status=200) => Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
@@ -56,6 +72,11 @@ export async function handleActivityHistory(request, db, actor) {
   }
   if (action!=='copy_event') return changeEventVisibility(db,actor,scoped,id,requestId,action==='hide_event');
 
+  let quick = null;
+  if (Object.hasOwn(input.data,'quick')) {
+    try { quick = quickDraft(input.data.quick); }
+    catch (error) { return fail(error.message); }
+  }
   const auditId = 'activity-copy:' + requestId;
   const run = crypto.randomUUID();
   const createdHere = "EXISTS(SELECT 1 FROM welfare_audit_events WHERE id=? AND json_extract(raw_json,'$.run')=?)";
@@ -63,12 +84,13 @@ export async function handleActivityHistory(request, db, actor) {
     db.prepare(`
       INSERT INTO welfare_activity_events(id,title,description,location,cover_image_url,cover_image_key,audience_scope,
         start_at,end_at,checkin_start_at,checkin_end_at,registration_start_at,registration_end_at,status,qr_token,created_at,updated_at)
-      SELECT ?,substr(e.title,1,145)||'（複製）',e.description,e.location,e.cover_image_url,e.cover_image_key,e.audience_scope,
-        '','','','','','','draft',?,${localNow},${localNow}
+      SELECT ?,${quick ? '?' : "substr(e.title,1,145)||'（複製）'"},e.description,e.location,e.cover_image_url,e.cover_image_key,e.audience_scope,
+        ${quick ? '?,?,?,?,?,?' : "'','','','','',''"},'draft',?,${localNow},${localNow}
       FROM welfare_activity_events e WHERE e.id=?${scoped}
+      ${quick ? "AND e.status<>'archived' AND (SELECT MAX(revision) FROM welfare_activity_forms WHERE event_id=e.id)=?" : ''}
       AND NOT EXISTS(SELECT 1 FROM welfare_audit_events WHERE id=?)
       ON CONFLICT(id) DO NOTHING
-    `).bind(requestId,crypto.randomUUID().replaceAll('-',''),id,auditId),
+    `).bind(requestId,...(quick || []),crypto.randomUUID().replaceAll('-',''),id,...(quick ? [input.data.quick.revision] : []),auditId),
     db.prepare(`
       INSERT INTO welfare_audit_events(id,actor_id,event_type,target_type,target_id,summary,raw_json)
       SELECT ?,?,'activity_draft_copied','activity',?,'活動複製為草稿',json_object('source_id',?,'run',?)

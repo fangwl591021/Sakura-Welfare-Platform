@@ -21,6 +21,7 @@ const suites = [
   'tests/welfare-shop-runtime.test.mjs',
   'tests/welfare-shop-browser.test.mjs',
   'tests/activity-history.test.mjs',
+  'tests/activity-quick.test.mjs',
   'tests/activity-save-feedback-browser.test.mjs',
   'tests/segment-push-browser.test.mjs',
   'tests/segment-push-schedule-workerd.test.mjs',

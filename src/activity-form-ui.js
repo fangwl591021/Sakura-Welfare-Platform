@@ -7,7 +7,7 @@ import { decorateActivityTutorialHtml } from "./activity-tutorial-ui.js";
 import { decorateActivityQrWorkspace } from "./activity-qr-checkin-ui.js";
 import { activityLotteryPanel, activityLotteryDialog, activityLotteryStyles, installActivityLottery } from "./activity-lottery-ui.js";
 
-const activityFormWidgets = String.raw`function activityFormWidgets() {
+export const activityFormWidgets = String.raw`function activityFormWidgets() {
   function node(tag, text, attrs = {}) {
     const el = document.createElement(tag);
     if (text != null) el.textContent = text;
@@ -76,7 +76,23 @@ const activityFormWidgets = String.raw`function activityFormWidgets() {
     update();
     return () => Object.fromEntries((schema.fields || []).filter(f => !groups.get(f.id).hidden).map(f => [f.id, valueOf(f)]));
   }
-  return { node, renderForm };
+  function showExport(root, data) {
+    const table = node('table'), head = table.createTHead().insertRow(), body = table.createTBody();
+    table.style.cssText = 'width:max-content;min-width:100%;border-collapse:collapse;font-size:14px';
+    function cell(row, text, header) {
+      const el=node(header?'th':'td',String(text??''));
+      el.style.cssText='padding:9px 12px;max-width:260px;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;border:1px solid #dae3ed;vertical-align:top';
+      if(header){el.scope='col';el.style.background='#eef4fa';}
+      row.append(el);
+    }
+    data.headers.forEach(value=>cell(head,value,true));
+    for(const line of data.lines){const row=body.insertRow();line.forEach(value=>cell(row,value,false));}
+    const scroll=node('div',null,{tabindex:'0','aria-label':'匯出預覽，可橫向捲動'});
+    scroll.style.cssText='max-width:100%;max-height:360px;overflow:auto';scroll.append(table);
+    root.style.minWidth='0';
+    root.replaceChildren(node('p','共 '+data.total+' 筆，預覽前 '+data.lines.length+' 筆 · '+data.headers.length+' 欄，左右滑動查看。'),scroll);
+  }
+  return { node, renderForm, showExport };
 }`;
 
 export const activityEditorSections = String.raw`function installActivityEditorSections(selectEvent, allowEventChange) {
@@ -435,17 +451,28 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     root.replaceChildren();
     const actions = node("div", null, { class: "af-registration-actions" });
     const message = node("p", "", { role: "status", "aria-live": "polite" });
-    for (const [format, label] of [["xlsx", "下載 Excel 出席名單"], ["csv", "下載報名名冊 CSV"], ["print", "下載列印簽到表"]]) {
+    const preview = node("div");
+    for (const [format, label] of [["preview","匯出預覽"],["xlsx", "下載 Excel 出席名單"], ["csv", "下載報名名冊 CSV"], ["print", "下載列印簽到表"]]) {
       const button = node("button", label, { type: "button", class: "btn", "data-roster-format": format });
       button.onclick = async () => {
+        if (format === "preview" && preview.childElementCount) {
+          preview.replaceChildren();
+          button.textContent = label;
+          message.textContent = "";
+          return;
+        }
         for (const b of actions.querySelectorAll("button")) b.disabled = true;
-        message.textContent = "正在匯出完整報名名冊...";
+        message.textContent = format==="preview" ? "正在讀取匯出預覽…" : "正在匯出完整報名名冊...";
         try {
           const response = await fetch("/admin-api/activity-form?event_id=" + encodeURIComponent(id) + "&export=" + format,
             { headers: await headers(), signal: AbortSignal.timeout(35000), cache: "no-store" });
           if (!response.ok) {
             const result = await response.json();
             throw [401, 403].includes(response.status) ? authRequired(result.message) : new Error(result.message || "名冊下載失敗。");
+          }
+          if(format==="preview"){
+            widgets().showExport(preview,await response.json());
+            message.textContent="";button.textContent="收合預覽";return;
           }
           const blob = await response.blob();
           const disposition = response.headers.get("Content-Disposition") || "";
@@ -462,7 +489,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
       };
       actions.append(button);
     }
-    root.append(actions, message);
+    root.append(actions, message, preview);
   }
   function lock(value) { busy = value; $af("af-controls").disabled = value; select.disabled = value; }
   function resetRoster(message, id = "") {
@@ -963,7 +990,7 @@ export function decorateActivityAdminHtml(html) {
     .replace(/<table><thead><tr><th>活動<\/th>[\s\S]*?<tbody id="eventRows"><\/tbody><\/table>/, table => '<details id="af-event-list" class="af-event-list"><summary><span class="af-list-title">活動清單</span><span class="af-list-action"><span class="af-list-open">展開清單</span><span class="af-list-close">收合清單</span><span class="af-list-chevron" aria-hidden="true"></span></span></summary><div class="af-event-list-scroll">' + table + '</div></details>')
     .replace('<img id="qrImg"', '<h3 class="af-checkin-heading">活動簽到 QR 與網址</h3><img id="qrImg"')
     .replace('<h2>出席名單</h2>', activityLotteryPanel + rosterPanel + '<h2 id="af-attendance-heading">已簽到名單 <span id="af-attendance-count"></span></h2>')
-    .replace("<h1>活動簽到管理</h1>", '<h1>活動簽到管理</h1><a href="#af-section">報名自填欄位</a>')
+    .replace("<h1>活動簽到管理</h1>", '<h1>活動簽到管理</h1><a class="btn ae-management-only" href="/activity-checkin-admin?view=quick">快速建立</a><a class="btn" href="/activity-checkin-admin?view=practice">獨立測試</a><a href="#af-section">報名自填欄位</a>')
     .replace("</main>", panel + "</main>")
     .replace("</body>", rosterDrawer + activityLotteryDialog + "<script>(" + installActivityFormEditor + ")(" + activityFormWidgets + "," + installActivityImport + "," + installActivityCover + "," + activityEditorSections + "," + installActivityLottery + ");</script></body>")))
     .replaceAll('<a href="/sakura-admin?reauth=1"', '<a data-activity-login hidden href="/sakura-admin?reauth=1"');

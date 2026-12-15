@@ -70,6 +70,8 @@ import { handleActivityLottery } from "./activity-lottery.js";
 import { buildActivityLotteryEntryHtml } from "./activity-lottery-ui.js";
 import { copiedActivityDraftIds, handleActivityHistory } from "./activity-history.js";
 import { activityHistoryHtml } from "./activity-history-ui.js";
+import { handleActivityPractice } from "./activity-practice.js";
+import { buildActivityQuickHtml } from "./activity-quick-ui.js";
 import { lotteryStageHtml } from "./activity-lottery-stage-ui.js";
 import { handleActivityLotteryVideo, serveDefaultLotteryVideo } from "./activity-lottery-video.js";
 import { normalizeRegistrationWindow } from "./activity-registration-window.js";
@@ -456,19 +458,22 @@ const welfareWorker = {
     const qrCheckin = await handleActivityQrCheckin(request, env, activityAuth);
     if (qrCheckin) return qrCheckin;
     if (url.pathname === "/activity-lottery-media/default-v1.mp4") return serveDefaultLotteryVideo(request);
-    if (["/admin-api/activity-checkin", "/admin-api/activity-lottery", "/admin-api/activity-lottery-video"].includes(url.pathname)) {
+    if (["/admin-api/activity-checkin", "/admin-api/activity-practice", "/admin-api/activity-lottery", "/admin-api/activity-lottery-video"].includes(url.pathname)) {
       try {
         activityManagerActor=await authorizeActivityFormAdmin(request,DB,env,activityAuth);
         if (!activityManagerActor) {
           return Response.json({ success: false, message: "無權限，請使用已授權管理員帳號登入。" }, { status: 403, headers: { "Cache-Control": "no-store" } });
         }
       } catch { return Response.json({ success: false, message: "暫時無法驗證管理員，請稍後重試。" }, { status: 503 }); }
-      if (url.pathname === "/admin-api/activity-checkin" && url.searchParams.get("view") === "history") {
+      if (url.pathname === "/admin-api/activity-practice" || (url.pathname === "/admin-api/activity-checkin" && url.searchParams.get("view") === "history")) {
         const principal = await resolveAdminPrincipal(request, DB, env, editorDeps);
         if (!["admin", "activity_editor", "club_editor"].includes(principal?.role)) {
           return Response.json({success:false,message:"沒有活動管理權限。"}, {status:403});
         }
-        try { return await handleActivityHistory(request, DB, principal.actor); }
+        try {
+          if (url.pathname === "/admin-api/activity-practice") return await handleActivityPractice(request, DB, principal.actor, getLiffId(env));
+          return await handleActivityHistory(request, DB, principal.actor);
+        }
         catch { return Response.json({success:false,message:"暫時無法處理活動列表，請稍後再試。"}, {status:503}); }
       }
       if (url.pathname === "/admin-api/activity-lottery") return handleActivityLottery(request, DB, activityManagerActor);
@@ -542,7 +547,8 @@ const welfareWorker = {
       }
       const welfareShopSettingsEntry = liffStatePath === "/welfare-shop-settings" || liffStatePath === "/welfare-shop-settings?line_auth_callback=1";
       const lotteryEntry = liffTargetUrl?.pathname === "/editor-workspace" && liffStatePath === lotteryChatEntryPath;
-      if (liffTargetUrl && liffTargetUrl.origin === url.origin && (liffAllowedPaths.includes(liffTargetUrl.pathname) || welfareShopSettingsEntry || lotteryEntry)) {
+      const practiceEntry = /^\/activity-checkin-admin\?view=practice&event_id=[A-Za-z0-9_-]{1,100}$/.test(liffStatePath);
+      if (liffTargetUrl && liffTargetUrl.origin === url.origin && (liffAllowedPaths.includes(liffTargetUrl.pathname) || welfareShopSettingsEntry || lotteryEntry || practiceEntry)) {
         return htmlResponse(buildLiffLandingHtml(liffStatePath), env);
       }
     }
@@ -624,6 +630,9 @@ const welfareWorker = {
 
     if (request.method === "GET" && url.pathname === "/activity-checkin-admin") {
       if (url.searchParams.get("view") === "history") return htmlResponse(activityHistoryHtml, env);
+      if (["quick","practice"].includes(url.searchParams.get("view"))) {
+        return htmlResponse(buildActivityQuickHtml(url.searchParams.get("view")==="practice"),env);
+      }
       if (url.searchParams.get("view") === "lottery") {
         return htmlResponse(decorateActivityTutorialHtml(buildActivityLotteryEntryHtml()), env);
       }

@@ -105,11 +105,32 @@ test('release verifier uses only GET and verifies bundled bytes, versions, pages
     const {calls,request} = fixture({multipart});
     const checked = await verifyWelfareDeployment(input,request);
     assert.equal(checked.version,version);
-    assert.equal(checked.pages.length,5);
-    assert.equal(checked.accessChecks,5);
+    assert.equal(checked.pages.length,9);
+    assert.equal(checked.accessChecks,6);
     assert.equal(checked.bindings,3);
     assert.equal(calls.filter(path=>path.endsWith('/deployments')).length,2);
   }
+});
+
+test('initial traffic propagation permits only bounded reads of the previous release',async ()=>{
+  const {request,writes}=fixture();
+  for(const mode of ['delayed','split','other','stale','reverted']){
+    let reads=0;
+    const delays=[];
+    const check=verifyWelfareDeployment(input,async (raw,opts)=>{
+      if(!raw.endsWith('/deployments'))return request(raw,opts);
+      assert.equal(opts.method,'GET');
+      reads++;
+      if((mode==='delayed' && reads>2)||(mode==='reverted' && reads===1))return request(raw,opts);
+      const versions=mode==='split'?[{version_id:previousVersion,percentage:50},{version_id:version,percentage:50}]:
+        [{version_id:mode==='other'?'unexpected':previousVersion,percentage:100}];
+      return success([{id:'original',versions}]);
+    },async delay=>delays.push(delay));
+    if(mode==='delayed')assert.equal((await check).version,version);
+    else await assert.rejects(check,/100% 流量/);
+    assert.equal(delays.length,mode==='delayed'?2:mode==='stale'?4:0);
+  }
+  assert.deepEqual(writes,[]);
 });
 
 test('release verifier fails on drift or a public private route',async t=>{
@@ -118,7 +139,7 @@ test('release verifier fails on drift or a public private route',async t=>{
     ['wrongVersion',/100% 流量/],['wrongContent',/SHA-256/],['wrongBinding',/綁定與前版不同/],
     ['openRoute',/未登入存取狀態不符/],['rolloutDuringCheck',/核對期間正式部署已變更/]
   ]){
-    await assert.rejects(verifyWelfareDeployment(input,fixture({[key]:true}).request),pattern);
+    await assert.rejects(verifyWelfareDeployment(input,fixture({[key]:true}).request,async()=>{}),pattern);
   }
 });
 
@@ -128,7 +149,7 @@ test('manual release rehearses exact bundle upload, activation and read-only ver
   const receipt=await deployTestedBundle(input,request);
   assert.deepEqual(receipt,{version,previousVersion});
   const checked=await verifyWelfareDeployment({...input,...receipt},request);
-  assert.equal(checked.accessChecks,5);
+  assert.equal(checked.accessChecks,6);
   assert.deepEqual(writes,['/versions','/deployments']);
 });
 

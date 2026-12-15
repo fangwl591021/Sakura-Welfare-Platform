@@ -42,6 +42,28 @@ for (const format of ["xlsx", "csv", "print"]) {
   });
 }
 
+test("preview is restricted, read-only and shows the first 20 rows with all export columns", async () => {
+  const f = fixture();
+  try {
+    assert.equal((await f.call(path("preview"), null, "test-member", {"X-Line-Id-Token":"test-member"})).status, 403);
+    assert.deepEqual(f.queries, []);
+    for (let i=0; i<20; i++) insert(f, String(i).padStart(2,"0"));
+    insert(f, "zz", {...sample, display_name:"outside-preview",
+      schema_json:JSON.stringify({fields:[{id:"later",label:"新版欄位",type:"text"}]}), answers_json:'{"later":"excluded-value"}'});
+    const res=await f.call(path("preview"));
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get("Cache-Control"),"no-store");
+    const data=await res.json();
+    assert.equal(data.total,21);
+    assert.equal(data.lines.length,20);
+    assert.ok(data.headers.includes("新版欄位"));
+    assert.ok(data.headers.includes("實到人數"));
+    assert.equal(data.lines[0].length,data.headers.length);
+    assert.doesNotMatch(JSON.stringify(data),/outside-preview|excluded-value|synthetic-|line_user_id/);
+    assert.ok(f.queries.every(q=>/^SELECT/i.test(q)));
+  } finally { f.sqlite.close(); }
+});
+
 test("LINE admin authorization retains activity module permission", async () => {
   const f = fixture();
   try {

@@ -39,7 +39,7 @@ export function csvCell(value) {
   return '"' + text.replaceAll('"', '""') + '"';
 }
 
-function rosterTable(rows) {
+function rosterTable(rows, limit = rows.length) {
   const entries = entriesFrom(rows), columns = new Map();
   for (const entry of entries) for (const field of entry.fields) columns.set(fieldKey(field), field.label);
   const labels = [...columns.values()];
@@ -51,9 +51,14 @@ function rosterTable(rows) {
     used.add(unique); return unique;
   });
   const headers = [...fixedHeaders, ...answerHeaders, "簽到／簽名"];
-  const lines = entries.map((entry, i) => [i + 1, entry.name, entry.time, entry.attendance, timestamp(entry.checkedAt),
+  const lines = entries.slice(0, limit).map((entry, i) => [i + 1, entry.name, entry.time, entry.attendance, timestamp(entry.checkedAt),
     entry.actualCount, entry.employeeName, entry.nationality, ...[...columns.keys()].map(key => entry.values.get(key) ?? ""), ""]);
   return { headers, lines, entries };
+}
+
+export function previewActivityRoster(rows) {
+  const { headers, lines } = rosterTable(rows, 20);
+  return { headers, lines, total: rows.length };
 }
 
 export function buildActivityRosterCsv(rows) {
@@ -102,8 +107,9 @@ export async function exportActivityRoster(db, event, format) {
   try {
     if (format === 'print') body = buildActivityRosterPrint(event, rows.results);
     else {
-      const identities = await readActivityRosterIdentities(db, rows.results);
+      const identities = await readActivityRosterIdentities(db, format === 'preview' ? rows.results.slice(0,20) : rows.results);
       const entries = rows.results.map(row => ({ ...row, ...identities.get(row.line_user_id) }));
+      if (format === 'preview') return Response.json({success:true,...previewActivityRoster(entries)}, {headers:{'Cache-Control':'no-store'}});
       body = format === 'xlsx' ? buildActivityRosterXlsx(entries) : buildActivityRosterCsv(entries);
     }
   }

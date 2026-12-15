@@ -8,6 +8,10 @@ const worker = 'sakura-welfare-platform';
 const origin = 'https://sakura-welfare-platform.fangwl591021.workers.dev';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const pages = [
+  ['/activity-checkin-admin','快速建立','獨立測試','匯出預覽'],
+  ['/activity-checkin-admin?view=history','活動列表總覽','快速建立','獨立測試'],
+  ['/activity-checkin-admin?view=quick','快速建立活動','建立新草稿','先用範本獨立測試'],
+  ['/activity-checkin-admin?view=practice','活動獨立測試','模擬簽到','下載測試 Excel','下載測試 CSV'],
   ['/welfare-shop','福利品商城','送出購買申請'],
   ['/welfare-shop-admin','福利品商城管理','編輯商品'],
   ['/line-segment-push','LINE 分眾推播','預覽受眾與內容'],
@@ -15,6 +19,7 @@ const pages = [
   ['/vendor-management','多品牌 LINE 管理','確認綁定並授權管理']
 ];
 const restricted = [
+  ['/admin-api/activity-practice',403],
   ['/api/welfare-shop',401],
   ['/admin-api/welfare-shop',403],
   ['/admin-api/line-segment-push',403],
@@ -71,7 +76,7 @@ async function workerEntry(response) {
   return Buffer.from(await entries[0][1].arrayBuffer());
 }
 
-export async function verifyWelfareDeployment({bundle,version,previousVersion,token,accountId}, request=fetch) {
+export async function verifyWelfareDeployment({bundle,version,previousVersion,token,accountId}, request=fetch, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {
   check(Buffer.isBuffer(bundle)&&bundle.length>0,'請提供本次上傳的 Worker 打包檔。');
   check(uuid.test(version||'')&&uuid.test(previousVersion||''),'請提供部署版與前版的 Worker 版本 ID。');
   check(typeof token==='string'&&token.trim(),'請設定具備 Workers Scripts Read 的 CLOUDFLARE_API_TOKEN。');
@@ -94,13 +99,21 @@ export async function verifyWelfareDeployment({bundle,version,previousVersion,to
     check(json?.success&&json.result,path+' 無法取得核對資料。');
     return json.result;
   }
-  async function assertActiveVersion() {
-    const active = latestDeployment(await metadata('/deployments'));
-    check(isDeepStrictEqual(active?.versions,[{version_id:version,percentage:100}]),'指定版本尚未承接正式站 100% 流量。');
+  async function assertActiveVersion(initial=false) {
+    let active = latestDeployment(await metadata('/deployments'));
+    // Only allow for propagation of the initial read. Never retry a write,
+    // a split rollout, an unrelated release, or a change during verification.
+    const priorId=active?.id;
+    if(initial && priorId)for(const delay of [1500,3000,6000,10000]){
+      if(active?.id!==priorId || !isDeepStrictEqual(active?.versions,[{version_id:previousVersion,percentage:100}]))break;
+      await wait(delay);
+      active=latestDeployment(await metadata('/deployments'));
+    }
+    check(active?.id && isDeepStrictEqual(active.versions,[{version_id:version,percentage:100}]),'指定版本尚未承接正式站 100% 流量。');
     return active.id;
   }
 
-  const deployment = await assertActiveVersion();
+  const deployment = await assertActiveVersion(true);
   const [before,after,settings,schedules,response] = await Promise.all([
     metadata('/versions/'+previousVersion),metadata('/versions/'+version),
     metadata('/settings'),metadata('/schedules'),get(api,'/content/v2',{Authorization:'Bearer '+token})
