@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
-import worker from '../src/index.js';
+import { pathToFileURL } from 'node:url';
+const { default: worker } = await import(process.env.STORE_APP_BUNDLE ? pathToFileURL(process.env.STORE_APP_BUNDLE).href : '../src/index.js');
 import { lotteryDefaultVideoPath } from '../src/activity-lottery-video.js';
 import { ACTIVITY_TUTORIALS } from '../src/activity-tutorial-media.js';
 import { lotteryChatEntryPath } from '../src/workspace/dashboard-flex.js';
+import { buildRosterWorkbook } from '../src/activity-roster-xlsx.js';
 
 function fixture(t) {
   const sqlite = new DatabaseSync(':memory:');
@@ -87,6 +89,40 @@ async function ok(request) {
   assert.equal(data.success, true);
   return data;
 }
+
+test('prize Excel is scoped, append-only, atomic and idempotent even after an official fixture draw',async t=>{
+  const f = fixture(t);
+  const path='/admin-api/activity-lottery?event_id=family&template=prizes';
+  assert.equal((await f.call('family',{path,token:'clubs'})).status,403);
+  const template=await f.call('family',{path,token:'activities'});
+  assert.equal(template.status,200);
+  const xml=Buffer.from(await template.arrayBuffer()).toString();
+  assert.match(xml,/A1:B1/);
+  assert.match(xml,/獎項名稱/);
+  f.person('A','employee',1);
+  let s=await ok(f.call());
+  s=await ok(f.send(s,'save_prize',{name:'特獎',quantity:1}));
+  s=await ok(f.send(s,'draw',{prize_id:s.prizes[0].id,confirmed:true}));
+  const row={line:2,name:'頭獎',quantity:2};
+  const values={confirmed:true,prizes:[row,{name:'二獎',quantity:3,line:4}],request_id:crypto.randomUUID()};
+  const snapshot=()=>f.sqlite.prepare('SELECT * FROM welfare_activity_lotteries').all();
+  const before=snapshot();
+  for (const bad of [{name:' 特獎 ',quantity:1},row,{name:'',quantity:1},{name:'三獎',quantity:1001},
+    {name:'三獎',quantity:1.5},{name:'三獎',quantity:'1'},null]){
+    assert.equal((await f.send(s,'import_prizes',{confirmed:true,prizes:[row,bad]})).status,400);
+  }
+  assert.equal((await f.send(s,'import_prizes',{prizes:[row]})).status,400);
+  assert.equal((await f.send(s,'import_prizes',values,{token:'clubs'})).status,403);
+  assert.deepEqual(snapshot(),before);
+  const next=await ok(f.send(s,'import_prizes',values));
+  assert.deepEqual(next.winners,s.winners);
+  assert.deepEqual(next.prizes[0],s.prizes[0]);
+  assert.deepEqual(next.prizes.slice(1).map(p=>[p.name,p.quantity]),[['頭獎',2],['二獎',3]]);
+  assert.equal(next.revision,s.revision+1);
+  assert.equal((await ok(f.send(s,'import_prizes',values))).replayed,true);
+  assert.equal((await f.send(s,'import_prizes',{...values,request_id:crypto.randomUUID()})).status,409);
+  assert.equal((await ok(f.call())).prizes.length,3);
+});
 
 test('an opted-in family event creates A and three distinct companion tickets and freezes only on a persisted draw', async t => {
   const f = fixture(t);
@@ -506,6 +542,41 @@ test('browser can configure family tickets, play projection video and display on
     const download=page.waitForEvent('download');
     await page.getByRole('button',{name:'下載 CSV'}).click();
     assert.equal((await download).suggestedFilename(),'家庭日-抽獎紀錄.csv');
+    const file=page.locator('#lottery-file'), note=page.locator('#lottery-import-note');
+    const confirm=page.getByRole('button',{name:'確認匯入'});
+    const beforeImport=await ok(f.call());
+    const pendingTemplate=page.waitForEvent('download');
+    await page.getByRole('button',{name:'下載 Excel 範本'}).click();
+    const template=await pendingTemplate;
+    assert.equal(template.suggestedFilename(),'抽獎獎項範本.xlsx');
+    const upload=async buffer=>{
+      const chooser=page.waitForEvent('filechooser');
+      await page.getByRole('button',{name:'上傳 Excel'}).click();
+      await (await chooser).setFiles({name:'獎項.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer});
+    };
+    await upload(readFileSync(await template.path()));
+    await note.getByText(/未找到獎項/).waitFor();
+    const sheet=rows=>Buffer.from(buildRosterWorkbook(['獎項名稱','名額'],rows));
+    await upload(sheet([['家庭日試驗獎','3'],['參加獎','0']]));
+    await note.getByText(/2 筆有誤/).waitFor();
+    assert.ok(await confirm.isDisabled());
+    const good=sheet([['首獎',{number:1}],['參加獎','5']]);
+    await upload(good);
+    await note.getByText(/共 6 個名額/).waitFor();
+    await verifyLotteryControls([390,1366]);
+    await page.getByRole('button',{name:'取消匯入'}).click();
+    assert.equal(await file.inputValue(),'');
+    await upload(good);
+    await note.getByText(/共 6 個名額/).waitFor();
+    assert.deepEqual(await ok(f.call()),beforeImport);
+    await confirm.click();
+    await note.getByText(/已匯入 2 項/).waitFor();
+    const saved=await ok(f.call());
+    assert.deepEqual(saved.prizes.slice(-2).map(p=>[p.name,p.quantity]),[['首獎',1],['參加獎',5]]);
+    assert.deepEqual(saved.winners,beforeImport.winners);
+    await upload(good);
+    await note.getByText(/2 筆有誤/).waitFor();
+    assert.ok(await confirm.isDisabled());
     const stageClosed = stage.waitForEvent('close');
     await page.getByRole('button',{name:'關閉／返回活動'}).click();
     await stageClosed;

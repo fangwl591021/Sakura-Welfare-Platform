@@ -1,5 +1,6 @@
 import { lotteryDefaultVideoPath, lotteryVideoAdminPath, maxLotteryVideoBytes } from './activity-lottery-video.js';
 import { lotteryStagePath, lotteryStagePageSize } from './activity-lottery-stage-ui.js';
+import { checkPrizeRows, readPrizeSheet } from './activity-prize-import.js';
 
 export const activityLotteryPanel = `<div id="activity-lottery-entry" class="ae-attendance-only">
   <button id="activity-lottery-open" class="btn" type="button">抽獎與獎項</button>
@@ -88,6 +89,25 @@ export const activityLotteryDialog = `<dialog id="activity-lottery" aria-labelle
     </details>
     <div class="lottery-columns"><section>
       <h3>獎項管理</h3>
+      <div id="lottery-import">
+        <div class="lottery-actions">
+          <button type="button" id="lottery-template">下載 Excel 範本</button>
+          <button type="button" id="lottery-upload">上傳 Excel</button>
+          <input hidden type="file" id="lottery-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+        </div>
+        <p>填寫「獎項名稱」和「名額」，選檔後先預覽。只新增，不覆蓋既有獎項。</p>
+        <p id="lottery-import-note" role="status"></p>
+        <div id="lottery-preview" hidden>
+          <div class="lottery-scroll"><table>
+            <thead><tr><th>列</th><th>獎項名稱</th><th>名額</th><th>檢查</th></tr></thead>
+            <tbody id="lottery-preview-rows"></tbody>
+          </table></div>
+          <div class="lottery-actions">
+            <button id="lottery-import-save" type="button" data-primary disabled>確認匯入</button>
+            <button id="lottery-import-cancel" type="button">取消匯入</button>
+          </div>
+        </div>
+      </div>
       <form id="lottery-prize-form" class="lottery-form">
         <label>獎項名稱<input id="lottery-prize-name" required maxlength="100"></label>
         <label>名額<input id="lottery-quantity" type="number" min="1" max="1000" step="1" value="1" required></label>
@@ -148,6 +168,13 @@ export const activityLotteryStyles = `<style>
 #activity-lottery summary{cursor:pointer;padding-block:6px}
 .lottery-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:12px;margin-top:12px}
 .lottery-columns h3{margin:0 0 8px}
+#lottery-import{padding:12px;background:#f4f7fb;border-radius:10px;margin:12px 0 18px;overflow-wrap:anywhere}
+#lottery-import p{font-size:14px;color:#475569;line-height:1.6;margin:8px 0 0}
+#lottery-import .lottery-scroll{max-height:270px;overflow:auto;margin:10px 0}
+#lottery-import table{width:100%;min-width:0;border-collapse:collapse;font-size:14px;background:white;white-space:normal}
+#lottery-import :is(td,th){text-align:left;padding:6px;border-bottom:1px solid #dbe2ea;white-space:normal}
+#lottery-import th{position:sticky;top:0;background:#e4edf8}
+#lottery-import [data-error]{color:#9e123d;font-weight:600}
 .lottery-form{display:grid;align-items:end;gap:12px;margin:8px 0}
 .lottery-form>label{display:grid;gap:6px;min-width:0;font-weight:600}
 #activity-lottery :is(.lottery-form input,select){box-sizing:border-box;min-width:0;min-height:48px;max-width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#182333;font:inherit}
@@ -199,6 +226,60 @@ export const installActivityLottery = String.raw`function installActivityLottery
   const videoQuery = () => videoEndpoint + '?event_id=' + encodeURIComponent(activeId);
   const date = value => new Date(value).toLocaleString('zh-TW', { timeZone:'Asia/Taipei', hourCycle:'h23' });
   const node = (tag, text) => { const n = document.createElement(tag); n.textContent = text; return n; };
+  const parseExcel = ${readPrizeSheet};
+  const validateRows = ${checkPrizeRows.toString()};
+  const importNote = el('import-note'), preview = el('preview'), confirmImport = el('import-save');
+  let importRows = [], importRevision = null;
+  function clearPreview(message = '', error = false) {
+    importRows = []; importRevision = null;
+    el('file').value = ''; el('preview-rows').replaceChildren();
+    preview.hidden = true; confirmImport.disabled = true;
+    importNote.textContent = message; importNote.toggleAttribute('data-error',error);
+  }
+  el('import-cancel').onclick = () => clearPreview();
+  el('template').onclick = async () => {
+    lock(true);
+    try {
+      const response = await request(query() + '&template=prizes');
+      if (!response.ok || !response.headers.get('Content-Type')?.includes('spreadsheetml')) await checked(response);
+      const link = node('a',''), url = URL.createObjectURL(await response.blob());
+      link.href = url; link.download = '抽獎獎項範本.xlsx';
+      document.body.append(link); link.click(); link.remove(); setTimeout(()=>URL.revokeObjectURL(url),60000);
+    } catch { status.textContent = '無法下載範本，請重新載入後再試。'; }
+    finally { lock(false); }
+  };
+  el('upload').onclick = () => el('file').click();
+  el('file').onchange = async () => {
+    const file = el('file').files[0];
+    if (!file || busy || pending) return;
+    clearPreview('正在檢查獎項…'); lock(true);
+    try {
+      const rows = validateRows(await parseExcel(file),data.prizes);
+      const failures = rows.filter(row => row.error).length;
+      for (const {line,name,quantity,error} of rows) {
+        const tr = node('tr','');
+        tr.toggleAttribute('data-error',!!error);
+        for (const value of [line,name || '未填',quantity === '' ? '未填' : quantity,error || '可新增']) tr.append(node('td',String(value).slice(0,110)));
+        el('preview-rows').append(tr);
+      }
+      preview.hidden = false;
+      importNote.toggleAttribute('data-error',!!failures);
+      importNote.textContent = file.name + ' · ' + rows.length + ' 項，' + (failures
+        ? failures + ' 筆有誤，請修正後重新上傳。尚未匯入。'
+        : '共 ' + rows.reduce((sum,row)=>sum+row.quantity,0) + ' 個名額。請核對後確認匯入。');
+      if (!failures) {
+        importRevision = data.revision;
+        importRows = rows.map(({line,name,quantity})=>({line,name,quantity}));
+        confirmImport.disabled = false;
+      }
+    } catch (error) { clearPreview(error.constructor === Error ? error.message : '檔案無法讀取，請使用 Excel 範本重新上傳。',true); }
+    finally { lock(false); }
+  };
+  confirmImport.onclick = () => {
+    if (busy || pending || !importRows.length) return;
+    if (data.revision !== importRevision) return clearPreview('獎項已更新，請重新上傳核對。',true);
+    send({action:'import_prizes',prizes:importRows,confirmed:true});
+  };
   const hasStage = () => stageReady && stage && !stage.closed;
   function stageFrame(phase, prizeId = visiblePrize) {
     const prize = data?.prizes.find(p => p.id === prizeId);
@@ -494,6 +575,7 @@ export const installActivityLottery = String.raw`function installActivityLottery
     }
   }
   async function load() {
+    clearPreview();
     lock(true); status.textContent = '正在載入抽獎資料…';
     try { data = await checked(await request(query())); pending = null; closeRedraw(); resetPrize(); paint(); status.textContent = ''; }
     catch (error) { status.textContent = error.message; }
@@ -506,6 +588,8 @@ export const installActivityLottery = String.raw`function installActivityLottery
     try {
       data = await checked(await request(endpoint,body)); pending = null;
       if (body.action === 'save_prize') resetPrize();
+      if (body.action === 'import_prizes') clearPreview('已匯入 ' + body.prizes.length + ' 項獎項。');
+      else if (!preview.hidden && data.revision !== importRevision) clearPreview('活動已更新，請重新上傳核對。');
       closeRedraw(); paint();
       status.textContent = data.replayed ? '已讀回前次操作結果。' : body.action === 'trial' ? '試抽完成。'
         : ({draw:'正式中獎名單已儲存。',redraw:'已保留原紀錄並補抽一位。',claim:'已確認領獎。'})[body.action] || '已儲存。';
@@ -514,6 +598,10 @@ export const installActivityLottery = String.raw`function installActivityLottery
     } catch (error) {
       pending = error.definite || body.action === 'trial' ? null : body;
       status.textContent = pending ? '尚未確認操作結果。請重試同一次操作，或重新載入核對。' : error.message;
+      if (body.action === 'import_prizes') {
+        importNote.textContent = status.textContent;
+        importNote.setAttribute('data-error','');
+      }
     } finally { lock(false); }
   }
   open.onclick = () => {

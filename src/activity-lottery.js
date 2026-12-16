@@ -2,6 +2,7 @@ import { summarize, ticketInfo } from './activity-lottery-tickets.js';
 import { activityScopeSql, editorCanReadEvent, readBoundedAdminJson } from './editor-access.js';
 import { buildRosterWorkbook } from './activity-roster-xlsx.js';
 import { csvCell } from './activity-roster-export.js';
+import { checkPrizeRows } from './activity-prize-import.js';
 
 const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } });
 const fail = (message, status = 409) => json({ success: false, message }, status);
@@ -117,6 +118,15 @@ export async function handleActivityLottery(request, db, actor) {
   try {
     const event = await db.prepare('SELECT id, title, status FROM welfare_activity_events WHERE id=?').bind(eventId).first();
     if (!event) return fail('找不到活動。', 404);
+    if (!isPost && url.searchParams.get('template') === 'prizes') {
+      return new Response(buildRosterWorkbook(['獎項名稱','名額'], [], {
+        sheetName: '獎項', columnWidths: [44,16]
+      }), { headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': 'attachment; filename="prizes.xlsx"',
+        'Cache-Control': 'private, no-store'
+      } });
+    }
     const current = await db.prepare('SELECT revision, state_json FROM welfare_activity_lotteries WHERE event_id=?').bind(eventId).first();
     const revision = current?.revision ?? 0, state = current ? JSON.parse(current.state_json) : emptyState();
     const snapshot = state.roster === null ? await db.prepare(selectRoster).bind(eventId).first('roster') : null;
@@ -158,6 +168,16 @@ export async function handleActivityLottery(request, db, actor) {
       entry.after = { name, quantity };
       if (prize) Object.assign(prize, saved);
       else state.prizes.push(saved);
+    } else if (action === 'import_prizes') {
+      if (body.confirmed !== true) return fail('請先預覽並確認匯入獎項。', 400);
+      let rows;
+      try { rows = checkPrizeRows(body.prizes, state.prizes); }
+      catch (error) { return fail(error.message, 400); }
+      const invalid = rows.find(row => row.error);
+      if (invalid) return fail('第 ' + invalid.line + ' 列：' + invalid.error + '，整批未匯入。', 400);
+      const added = rows.map(({ name, quantity }) => ({ id: crypto.randomUUID(), name, quantity }));
+      entry.savedPrizeIds = added.map(p => p.id);
+      state.prizes.push(...added);
     } else if (action === 'save_settings') {
       if (state.roster) return fail('正式開獎後，中獎規則與名單已鎖定。');
       if (!policies.includes(body.policy) || !modes.includes(body.mode)) return fail('無效的抽獎資格或中獎規則。', 400);
