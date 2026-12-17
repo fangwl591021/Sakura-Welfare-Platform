@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { hashVendorPassword } from '../src/vendor-account-recovery.js';
+import { validateVendorContactEmail } from '../src/vendor-portal-credential-policy.js';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -20,6 +21,7 @@ function fixture(){
   const columns=writer.match(/INSERT INTO welfare_vendors \(([^]*?)\) /)[1].split(',').map(v=>v.trim());
   const existing=new Set(sqlite.prepare('PRAGMA table_info(welfare_vendors)').all().map(v=>v.name));
   for(const column of columns)if(!existing.has(column))sqlite.exec(`ALTER TABLE welfare_vendors ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+  sqlite.exec("UPDATE welfare_vendors SET email='contact@example.test' WHERE id='v'");
   const before={schema:sqlite.prepare("SELECT sql FROM sqlite_master WHERE name='welfare_vendors'").get().sql,rows:sqlite.prepare('SELECT * FROM welfare_vendors').all(),documents:sqlite.prepare('SELECT * FROM retained_documents').all()};
   sqlite.exec(migration);
   const controls={abortSql:'',failReceipt:false},queries=[],sends=[];
@@ -92,7 +94,7 @@ test('actual vendor.status branch rejects expired/viewer/cross-origin and derive
 });
 
 function writerContext(f,{beforeUpload}={}){
-  const context=vm.createContext({URL,console,crypto,hashVendorPassword,VENDOR_SUPPLEMENT_SAVE_GUARD,commitVendorSupplementResubmission,validateVendorSupplementSubmission,readVendorSupplement,
+  const context=vm.createContext({URL,console,crypto,hashVendorPassword,validateVendorContactEmail,VENDOR_SUPPLEMENT_SAVE_GUARD,commitVendorSupplementResubmission,validateVendorSupplementSubmission,readVendorSupplement,
     taiwanNowString:()=>new Date().toISOString(),ensureVendorPortalCredentialColumns:async()=>{},sanitizeVendorRichText:v=>v,
     processVendorFileUploads:async(env,origin,data)=>{if(beforeUpload)await beforeUpload();for(const [file,url] of [['business_license_file','business_license_url'],['insurance_file','insurance_file_url'],['food_registration_file','food_registration_url']])if(data[file]?.base64){data[url]='https://stored.test/'+crypto.randomUUID();delete data[file];}return data;},
     sendTelegramNotification:async()=>{},getVendorNotifySnapshot:async()=>({}),vendorNotifyLines:()=>[],

@@ -28,6 +28,7 @@ const suites = [
   'tests/segment-domestic-independent.test.mjs',
   'tests/vendor-brand-portal.test.mjs',
   'tests/vendor-account-recovery.test.mjs',
+  'tests/vendor-registration-email.test.mjs',
   'tests/vendor-recovery-runtime.test.mjs',
   'tests/vendor-brand-admin-route.test.mjs',
   'tests/vendor-dashboard-qr.test.mjs',

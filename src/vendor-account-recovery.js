@@ -1,13 +1,13 @@
 import { readBoundedAdminJson } from './editor-access.js';
 import { vendorContractCurrentSql } from './vendor-contract-policy.js';
 import { readManageableVendorBrand } from './vendor-brand-access.js';
+import { isValidVendorContactEmail as validEmail } from './vendor-portal-credential-policy.js';
 
 const encoder = new TextEncoder();
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('');
 const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const digest = async value => hex(await crypto.subtle.digest('SHA-256',encoder.encode(value)));
 const clean = value => typeof value === 'string' ? value.trim() : '';
-const validEmail = value => value.length <= 254 && /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
 const tokenPattern = /^[0-9a-f]{64}$/;
 const generic = '若資料符合，系統會寄送 15 分鐘內有效的驗證連結。請查看登記信箱及垃圾郵件。重寄請間隔 1 分鐘，並使用最新的信件。若仍未收到，請洽福委會。';
 const invalid = '連結已失效或已使用，請重新申請。';

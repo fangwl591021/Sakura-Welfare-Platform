@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
 import { hashVendorPassword } from '../src/vendor-account-recovery.js';
 import { resolveVendorCover } from '../src/vendor-default-cover.js';
-import { validateVendorPortalCredentialInput } from '../src/vendor-portal-credential-policy.js';
+import { isValidVendorContactEmail, validateVendorContactEmail, validateVendorPortalCredentialInput } from '../src/vendor-portal-credential-policy.js';
 import { isVendorContractCurrent } from '../src/vendor-contract-policy.js';
 
 export const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
@@ -41,7 +41,7 @@ export function contentFixture() {
     resolveVendorCover, isVendorContractCurrent, buildLiffUrl: (_env, path) => path,
     verifyVendorPortalToken: async (_env, token) => token === 'token-a' ? { vendor_id: 'a', username: 'shop-a' } : token === 'token-b' ? { vendor_id: 'b', username: 'shop-b' } : null,
     readVendorPortalCookie: () => null, findDuplicateVendorApplication: async () => null,
-    validateVendorPortalCredentialInput, processVendorFileUploads: async (_env, _origin, data) => data,
+    isValidVendorContactEmail, validateVendorContactEmail, validateVendorPortalCredentialInput, processVendorFileUploads: async (_env, _origin, data) => data,
     getVendorNotifySnapshot: async (_db, id) => row(id), vendorNotifyLines: () => [], sendTelegramNotification: async () => {},
   });
   for (const name of ['sanitizeVendorRichText', 'normalizeVendorStorefront', 'canEditVendorStorefront', 'saveWelfareVendor', 'saveVendorApplication', 'getVendorApplication', 'getVendorStorefront', 'saveVendorStorefrontProfile']) {
