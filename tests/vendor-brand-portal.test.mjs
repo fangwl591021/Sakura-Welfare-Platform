@@ -115,7 +115,7 @@ test('legacy username portal token remains independent of new management binding
   const token = await f.api.createVendorPortalToken(f.env, 'a', 'login-a');
   const payload = await f.verify(token);
   assert.equal(payload.vendor_id, 'a'); assert.equal(payload.management_line_user_id, undefined);
-  assert.equal(f.reads.length, 0, 'legacy signature verification must not require management migration');
+  assert.deepEqual(f.reads, ['SELECT vendor_portal_password FROM welfare_vendors WHERE id=?'], 'only check credential rotation, never require management migration');
   assert.equal(await f.api.canEditVendorStorefront(f.db, f.env, 'a', '', '', token), true);
   assert.equal(await f.api.canEditVendorStorefront(f.db, f.env, 'b', '', '', token), false);
   assert.equal(await f.api.createVendorPortalToken(f.env, 'a', ''), '');

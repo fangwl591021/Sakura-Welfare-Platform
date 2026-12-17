@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { hashVendorPassword } from '../src/vendor-account-recovery.js';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -91,7 +92,7 @@ test('actual vendor.status branch rejects expired/viewer/cross-origin and derive
 });
 
 function writerContext(f,{beforeUpload}={}){
-  const context=vm.createContext({URL,console,crypto,VENDOR_SUPPLEMENT_SAVE_GUARD,commitVendorSupplementResubmission,validateVendorSupplementSubmission,readVendorSupplement,
+  const context=vm.createContext({URL,console,crypto,hashVendorPassword,VENDOR_SUPPLEMENT_SAVE_GUARD,commitVendorSupplementResubmission,validateVendorSupplementSubmission,readVendorSupplement,
     taiwanNowString:()=>new Date().toISOString(),ensureVendorPortalCredentialColumns:async()=>{},sanitizeVendorRichText:v=>v,
     processVendorFileUploads:async(env,origin,data)=>{if(beforeUpload)await beforeUpload();for(const [file,url] of [['business_license_file','business_license_url'],['insurance_file','insurance_file_url'],['food_registration_file','food_registration_url']])if(data[file]?.base64){data[url]='https://stored.test/'+crypto.randomUUID();delete data[file];}return data;},
     sendTelegramNotification:async()=>{},getVendorNotifySnapshot:async()=>({}),vendorNotifyLines:()=>[],

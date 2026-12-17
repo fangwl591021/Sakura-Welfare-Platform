@@ -39,14 +39,14 @@ export function vendorBrandSwitchButton(surface = 'dashboard') {
   return button('切換品牌', 'list&surface=' + surfaceFor(surface) + '&page=0');
 }
 
-function appendSwitch(message, surface) {
+function appendSwitch(message, surface, accountButton = null) {
   if (message?.type !== 'flex') return message;
   const contents = message.contents;
   const bubble = contents?.type === 'bubble' ? contents : contents?.type === 'carousel' && contents.contents?.[0]?.type === 'bubble' ? contents.contents[0] : null;
   if (!bubble) return message;
   const footer = bubble.footer || { type: 'box', layout: 'vertical', spacing: 'sm', contents: [] };
-  if (!Array.isArray(footer.contents) || JSON.stringify(footer.contents).includes(PREFIX + 'list')) return message;
-  const next = { ...bubble, footer: { ...footer, contents: [...footer.contents, vendorBrandSwitchButton(surface)] } };
+  if (!Array.isArray(footer.contents) || JSON.stringify(footer.contents).includes(accountButton ? '帳密管理' : PREFIX + 'list')) return message;
+  const next = { ...bubble, footer: { ...footer, contents: [...footer.contents, accountButton || vendorBrandSwitchButton(surface)] } };
   return { ...message, contents: contents.type === 'bubble' ? next : { ...contents, contents: [next, ...contents.contents.slice(1)] } };
 }
 
@@ -74,10 +74,14 @@ export function scopeVendorBrandQrButtons(message, vendorId) {
 
 // Admin/editor cards stay intact. A UID whitelist role alone never creates a
 // vendor shortcut; only two or more currently manageable brands add a switch.
-export async function withVendorBrandSwitchButton({ db, item, message, surface = 'dashboard', access = defaultAccess }) {
+export async function withVendorBrandSwitchButton({ db, item, message, surface = 'dashboard', access = defaultAccess, accountButton }) {
   if (!verifiedPrivate(item)) return message;
   try {
     const brands = await access.list(db, clean(item.LINE_user_id));
+    if (brands?.length === 1 && accountButton) {
+      const shortcut = accountButton(brands[0]);
+      return shortcut ? appendSwitch(message, surface, shortcut) : message;
+    }
     return Array.isArray(brands) && brands.length > 1 ? appendSwitch(message, surface) : message;
   } catch { return message; }
 }
@@ -96,7 +100,7 @@ function commandFor(item) {
   }
   if (item.eventType !== 'message' || item.messageType !== 'text') return null;
   const value = clean(item.text);
-  if (['儀表板', '仪表板', '廠商儀表板'].includes(value)) return { action: 'entry', surface: 'dashboard', page: 0, vendorId: '' };
+  if (['儀表板', '儀錶板', '仪表板', '廠商儀表板'].includes(value)) return { action: 'entry', surface: 'dashboard', page: 0, vendorId: '' };
   if (['廠商專區', '厂商专区', '店家專區', '特約店家專區'].includes(value)) return { action: 'entry', surface: 'portal', page: 0, vendorId: '' };
   return null;
 }

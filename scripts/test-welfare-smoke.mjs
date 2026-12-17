@@ -27,6 +27,8 @@ const suites = [
   'tests/segment-push-schedule-workerd.test.mjs',
   'tests/segment-domestic-independent.test.mjs',
   'tests/vendor-brand-portal.test.mjs',
+  'tests/vendor-account-recovery.test.mjs',
+  'tests/vendor-recovery-runtime.test.mjs',
   'tests/vendor-brand-admin-route.test.mjs',
   'tests/vendor-dashboard-qr.test.mjs',
   'tests/line-opinion.test.mjs',

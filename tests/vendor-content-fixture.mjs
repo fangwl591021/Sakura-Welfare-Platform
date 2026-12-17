@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
+import { hashVendorPassword } from '../src/vendor-account-recovery.js';
 import { resolveVendorCover } from '../src/vendor-default-cover.js';
 import { validateVendorPortalCredentialInput } from '../src/vendor-portal-credential-policy.js';
 import { isVendorContractCurrent } from '../src/vendor-contract-policy.js';
@@ -32,7 +33,7 @@ export function contentFixture() {
     catch (error) { sqlite.exec('ROLLBACK'); throw error; }
   } };
   const row = (id = 'a') => sqlite.prepare('SELECT * FROM welfare_vendors WHERE id=?').get(id);
-  const context = vm.createContext({ URL, console, crypto, Object,
+  const context = vm.createContext({ URL, console, crypto, Object, hashVendorPassword,
     taiwanNowString: () => '2026-10-04 12:00:00', taiwanDateTimeString: value => value,
     normalizeVendorStatus: value => value, normalizeNumericRow: value => value,
     ensureVendorPortalCredentialColumns: async () => {}, seedVendorManagementDemo: async () => {},

@@ -38,6 +38,8 @@ import { readVendorBranchSelection } from "./vendor-branch-picker.js";
 import { vendorBranchPickerAssets } from "./vendor-branch-picker-ui.js";
 import { decorateSelectedBrandDirectory, filterSelectedBrandDirectoryRows } from "./vendor-branch-directory.js";
 import { validateVendorPortalCredentialInput } from "./vendor-portal-credential-policy.js";
+import { vendorRecovery, vendorRecoveryReady, hashVendorPassword, isVendorPrimary } from "./vendor-account-recovery.js";
+import { vendorAccountPage } from "./vendor-account-ui.js";
 import { requestVendorSupplement, hasVendorSupplement, changeVendorSupplementReviewStatus, projectVendorSupplementDashboard, projectVendorSupplementApplication, projectVendorSupplement, hasVerifiedVendorNotificationIdentity, recordVerifiedVendorNotificationIdentity, readVendorSupplement, VENDOR_SUPPLEMENT_SAVE_GUARD, commitVendorSupplementResubmission, validateVendorSupplementSubmission, authorizeVendorSupplementAdmin } from "./vendor-supplement-service.js";
 import { handleVendorSupplementMonitor, decorateVendorSupplementMonitor } from "./vendor-supplement-monitor.js";
 import { handleVendorCarouselRequest, listVendorCarouselItems } from "./vendor-carousel-service.js";
@@ -210,7 +212,11 @@ function vendorPortalSecret(env) {
   return String((env && env.VENDOR_PORTAL_SECRET) || (env && env.LINE_CHANNEL_SECRET) || (env && env.DASHBOARD_TOKEN) || "sakura-vendor-portal");
 }
 
-async function createVendorPortalToken(env, vendorId, username, managementLineUserId = "") {
+function vendorCredentialSalt(stored) {
+  return /^vp1\$([a-f0-9]{64})\$[a-f0-9]{64}$/.exec(stored || '')?.[1] || '';
+}
+
+async function createVendorPortalToken(env, vendorId, username, managementLineUserId = "", stored = "") {
   const payload = {
     vendor_id: String(vendorId || "").trim(),
     username: String(username || "").trim(),
@@ -221,6 +227,8 @@ async function createVendorPortalToken(env, vendorId, username, managementLineUs
     payload.management_line_user_id = managementLineUserId;
   }
   if (!payload.vendor_id || (!payload.username && !payload.management_line_user_id)) return "";
+  const salt = vendorCredentialSalt(stored);
+  if (salt) payload.credential = salt;
   const body = base64UrlEncodeText(JSON.stringify(payload));
   const sig = await hmacSha256Hex(vendorPortalSecret(env), body);
   return `${body}.${sig}`;
@@ -236,6 +244,9 @@ async function verifyVendorPortalToken(env, token) {
     const payload = JSON.parse(base64UrlDecodeText(parts[0]));
     if (!payload || !payload.vendor_id || (!payload.username && !payload.management_line_user_id)) return null;
     if (Number(payload.exp || 0) < Math.floor(Date.now() / 1000)) return null;
+    // Check credential rotation for both password sessions and previously issued LINE cards.
+    const current = await env.DB.prepare("SELECT vendor_portal_password FROM welfare_vendors WHERE id=?").bind(payload.vendor_id).first();
+    if (!current || (payload.credential || '') !== vendorCredentialSalt(current.vendor_portal_password)) return null;
     if (payload.management_line_user_id) {
       // A management link is scoped to one brand and rechecked on every request.
       const vendor = await readManageableVendorBrand(env.DB, payload.management_line_user_id, payload.vendor_id);
@@ -346,6 +357,12 @@ const welfareWorker = {
     const BUCKET = env.R2_BUCKET;
     const DB = env.DB;
 
+    if (url.pathname === "/api/vendor-account") {
+      return vendorRecovery(request,env,ctx,{origin:getPublicOrigin(env),verifyLine:verifyActivityLineIdentity});
+    }
+    if (request.method === "GET" && url.pathname === "/vendor-account") {
+      return vendorAccountPage(getLiffId(env),url.searchParams.has("brand"),vendorRecoveryReady(env,getPublicOrigin(env)));
+    }
     if (request.method === "OPTIONS") {
       return corsResponse(null);
     }
@@ -548,7 +565,8 @@ const welfareWorker = {
       const welfareShopSettingsEntry = liffStatePath === "/welfare-shop-settings" || liffStatePath === "/welfare-shop-settings?line_auth_callback=1";
       const lotteryEntry = liffTargetUrl?.pathname === "/editor-workspace" && liffStatePath === lotteryChatEntryPath;
       const practiceEntry = /^\/activity-checkin-admin\?view=practice&event_id=[A-Za-z0-9_-]{1,100}$/.test(liffStatePath);
-      if (liffTargetUrl && liffTargetUrl.origin === url.origin && (liffAllowedPaths.includes(liffTargetUrl.pathname) || welfareShopSettingsEntry || lotteryEntry || practiceEntry)) {
+      const vendorAccountEntry = /^\/vendor-account\?brand=[a-zA-Z0-9_-]{1,200}$/.test(liffStatePath);
+      if (liffTargetUrl && liffTargetUrl.origin === url.origin && (liffAllowedPaths.includes(liffTargetUrl.pathname) || welfareShopSettingsEntry || lotteryEntry || practiceEntry || vendorAccountEntry)) {
         return htmlResponse(buildLiffLandingHtml(liffStatePath), env);
       }
     }
@@ -3592,7 +3610,7 @@ const vendorPosHtml = `<!doctype html>
     function closeScanner(){clearInterval(scannerTimer);scannerTimer=null;if(scannerStream)scannerStream.getTracks().forEach(track=>track.stop());scannerStream=null;document.getElementById("scannerVideo").srcObject=null;document.getElementById("scannerBox").classList.remove("on");}
     async function openScanner(){const box=document.getElementById("scannerBox");const status=document.getElementById("scannerStatus");const video=document.getElementById("scannerVideo");if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){box.classList.add("on");status.textContent="此瀏覽器無法直接開啟相機，請改用 LINE 掃碼器或手動貼上 QR 內容。";return;}try{box.classList.add("on");status.textContent="請將 QR Code 放入畫面中央";scannerStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});video.srcObject=scannerStream;await video.play();const detector=("BarcodeDetector" in window)?new BarcodeDetector({formats:["qr_code"]}):null;const canvas=document.createElement("canvas");const ctx=canvas.getContext("2d",{willReadFrequently:true});clearInterval(scannerTimer);scannerTimer=setInterval(async()=>{if(!video.videoWidth)return;try{let scanned="";if(detector){const codes=await detector.detect(video);scanned=codes.length?tokenFromQrText(codes[0].rawValue):"";}else if(typeof window.jsQR==="function"){canvas.width=video.videoWidth;canvas.height=video.videoHeight;ctx.drawImage(video,0,0,canvas.width,canvas.height);const image=ctx.getImageData(0,0,canvas.width,canvas.height);const code=window.jsQR(image.data,image.width,image.height);scanned=code?tokenFromQrText(code.data):"";}if(!scanned)return;document.getElementById("token").value=scanned;status.textContent="已掃到 QR 內容";closeScanner();await check();}catch(_){}},600);}catch(err){box.classList.add("on");status.textContent="無法開啟即時相機，請改用 LINE 掃碼器或手動貼上 QR 內容。";}}
     async function openSmartScanner(){const status=document.getElementById("scannerStatus");document.getElementById("scannerBox").classList.add("on");try{const ready=await ensureLiffReady();const inClient=ready&&(!liff.isInClient||liff.isInClient());if(ready&&inClient&&typeof liff.scanCodeV2==="function"){status.textContent="正在開啟 LINE 內建掃碼...";const result=await liff.scanCodeV2();const scanned=tokenFromQrText(result&&(result.value||result.rawValue||result));if(scanned){document.getElementById("token").value=scanned;closeScanner();await check();return;}}if(isLineUserAgent()&&(!ready||!inClient)){status.textContent="正在切換到 LIFF 掃碼模式...";location.href=liffAppUrl();return;}}catch(err){if(isLineUserAgent()){status.textContent="正在切換到 LIFF 掃碼模式...";location.href=liffAppUrl();return;}status.textContent="LINE 掃碼初始化失敗，改用瀏覽器相機。";}status.textContent="LINE 掃碼不可用，改用瀏覽器相機。若仍被擋，請手動貼上 QR 內容。";await openScanner();}
-    function renderInlineVendorLogin(msg){showDiscountSettings(null);invalidateQuote();document.getElementById("posLinks").style.display="none";document.getElementById("vendorList").innerHTML='<form id="inlineVendorLogin" class="grid" style="gap:10px"><div class="muted">'+esc(msg||"請輸入廠商帳號密碼登入店家工作台。")+'</div><div class="field"><label>廠商帳號</label><input name="username" autocomplete="username" required></div><div class="field"><label>廠商密碼</label><input name="password" type="password" autocomplete="current-password" required></div><button id="inlineVendorLoginBtn" class="btn green" type="submit">登入店家工作台</button><div id="inlineVendorLoginMsg" class="status bad" style="display:none"></div></form>';document.getElementById("stats").innerHTML="";document.getElementById("result").className="status";document.getElementById("result").textContent="登入後即可掃碼核銷。";document.getElementById("rows").innerHTML='<tr><td colspan="5">登入後顯示本店核銷紀錄。</td></tr>';document.getElementById("inlineVendorLogin").onsubmit=async(event)=>{event.preventDefault();const form=event.currentTarget;const btn=document.getElementById("inlineVendorLoginBtn");const box=document.getElementById("inlineVendorLoginMsg");const fd=new FormData(form);const data={username:String(fd.get("username")||"").trim(),password:String(fd.get("password")||"").trim()};btn.disabled=true;btn.textContent="登入中...";box.style.display="none";try{const res=await fetch("/api/vendor-login",{method:"POST",headers:{"content-type":"application/json"},credentials:"same-origin",cache:"no-store",body:JSON.stringify(data)});const json=await res.json();if(!json.success)throw new Error(json.message||"登入失敗");const d=json.data||{};writeVendorSession(d);const next=new URL(location.href);next.pathname="/vendor-pos";next.searchParams.set("vendor_id",d.vendor_id||currentVendorId||"");next.searchParams.set("portal_token",d.portal_token||"");location.replace(next.toString());}catch(error){box.textContent=error&&error.message?error.message:String(error);box.style.display="block";btn.disabled=false;btn.textContent="登入店家工作台";}};}
+    function renderInlineVendorLogin(msg){showDiscountSettings(null);invalidateQuote();document.getElementById("posLinks").style.display="none";document.getElementById("vendorList").innerHTML='<form id="inlineVendorLogin" class="grid" style="gap:10px"><div class="muted">'+esc(msg||"請輸入廠商帳號密碼登入店家工作台。")+'</div><div class="field"><label>廠商帳號</label><input name="username" autocomplete="username" required></div><div class="field"><label>廠商密碼</label><input name="password" type="password" autocomplete="current-password" required></div><button id="inlineVendorLoginBtn" class="btn green" type="submit">登入店家工作台</button><a href="/vendor-account">忘記帳號／密碼</a><div id="inlineVendorLoginMsg" class="status bad" style="display:none"></div></form>';document.getElementById("stats").innerHTML="";document.getElementById("result").className="status";document.getElementById("result").textContent="登入後即可掃碼核銷。";document.getElementById("rows").innerHTML='<tr><td colspan="5">登入後顯示本店核銷紀錄。</td></tr>';document.getElementById("inlineVendorLogin").onsubmit=async(event)=>{event.preventDefault();const form=event.currentTarget;const btn=document.getElementById("inlineVendorLoginBtn");const box=document.getElementById("inlineVendorLoginMsg");const fd=new FormData(form);const data={username:String(fd.get("username")||"").trim(),password:String(fd.get("password")||"").trim()};btn.disabled=true;btn.textContent="登入中...";box.style.display="none";try{const res=await fetch("/api/vendor-login",{method:"POST",headers:{"content-type":"application/json"},credentials:"same-origin",cache:"no-store",body:JSON.stringify(data)});const json=await res.json();if(!json.success)throw new Error(json.message||"登入失敗");const d=json.data||{};writeVendorSession(d);const next=new URL(location.href);next.pathname="/vendor-pos";next.searchParams.set("vendor_id",d.vendor_id||currentVendorId||"");next.searchParams.set("portal_token",d.portal_token||"");location.replace(next.toString());}catch(error){box.textContent=error&&error.message?error.message:String(error);box.style.display="block";btn.disabled=false;btn.textContent="登入店家工作台";}};}
     function showLoadError(err){showDiscountSettings(null);invalidateQuote();const msg=err&&err.message?err.message:String(err||"讀取店家資料失敗");if(/登入|授權|權限|portal|token|缺少店家|店家代碼/.test(msg)){clearVendorSession();renderInlineVendorLogin("請輸入廠商帳號密碼登入店家工作台。");return;}document.getElementById("posLinks").style.display="none";document.getElementById("vendorList").innerHTML='<div class="status bad">'+esc(msg)+'</div>';document.getElementById("stats").innerHTML="";document.getElementById("result").className="status bad";document.getElementById("result").textContent=msg;document.getElementById("rows").innerHTML='<tr><td colspan="5">'+esc(msg)+'</td></tr>';}
     async function load(){if(!currentVendorId){renderInlineVendorLogin("請輸入廠商帳號密碼登入店家工作台。");return;}const query=new URLSearchParams({vendor_id:currentVendorId});if(portalToken)query.set("portal_token",portalToken);const res=await fetch("/api/vendor-pos?"+query.toString(),{credentials:"same-origin",cache:"no-store"});const json=await res.json();if(!json.success)throw new Error(json.message||"讀取失敗");if(json.data.vendor){currentVendorName=json.data.vendor.name||currentVendorName;currentVendorId=json.data.vendor.id||currentVendorId;document.getElementById("posLinks").style.display="flex";document.getElementById("storeLink").href="/vendor-store?vendor_id="+encodeURIComponent(currentVendorId)+(portalToken?"&portal_token="+encodeURIComponent(portalToken):"");document.getElementById("vendorList").innerHTML='<div class="vendor-item"><b>'+esc(currentVendorName||"目前店家")+'</b><span>'+esc(json.data.vendor.vendor_code||currentVendorId)+' / '+esc(json.data.vendor.category||"未分類")+' / '+esc(json.data.vendor.status||"")+'</span><span>此工作台僅能處理本店核銷。</span></div>';}invalidateQuote();showDiscountSettings(json.data.posDiscounts);const s=json.data.summary||{};document.getElementById("stats").innerHTML='<div class="stat"><span>今日核銷</span><b>'+esc(s.today_count||0)+'</b></div><div class="stat"><span>今日實收</span><b>$'+esc(s.today_payable||0)+'</b></div><div class="stat"><span>今日折抵</span><b>$'+esc(s.today_discount||0)+'</b></div><div class="stat"><span>可用優惠</span><b>'+esc(s.offer_count||0)+'</b></div>';document.getElementById("rows").innerHTML=json.data.redemptions.length?json.data.redemptions.map(r=>'<tr><td>'+esc(r.offer_title)+'</td><td>'+esc(r.member_name||"未命名會員")+'</td><td>$'+esc(r.payable_price)+'</td><td>$'+esc(r.discount_amount)+'</td><td>'+esc(r.redeemed_at)+'</td></tr>').join(""):'<tr><td colspan="5">尚無核銷。</td></tr>';}
     async function check(){
@@ -4936,7 +4954,14 @@ async function buildOwnerLineDashboardFlex(db, origin, admin) {
   };
 }
 
-async function buildVendorLineDashboardFlex(db, origin, vendor) {
+function vendorAccountButton(env, item, vendor) {
+  if (item?.activitySignatureVerified !== true || item.sourceType !== "user" || !isVendorPrimary(vendor,item.LINE_user_id)) return null;
+  return { type:"button", height:"sm", style:"secondary", action:{
+    type:"uri", label:"帳密管理", uri:buildLiffUrl(env,"/vendor-account?brand="+encodeURIComponent(vendor.id))
+  }};
+}
+
+async function buildVendorLineDashboardFlex(db, origin, vendor, env, item) {
   const vendorId = String(vendor && vendor.id ? vendor.id : "");
   const baseUrl = String(origin || "https://sakura-welfare-platform.fangwl591021.workers.dev").replace(/\/+$/, "");
   const vendorName = String(vendor && vendor.name ? vendor.name : "已核准廠商");
@@ -5051,6 +5076,7 @@ return {
         contents: [
           { type: "text", text: posReady ? "目前可核銷；需要操作請輸入「廠商專區」。" : "目前尚未開通核銷；請先完成補件或審核。", size: "sm", color: posReady ? "#166534" : "#9f1239", weight: "bold", wrap: true },
           vendorQrListButton(),
+          ...[vendorAccountButton(env,item,vendor)].filter(Boolean),
           { type: "button", height: "sm", style: "link", action: { type: "uri", label: "新增操作人教學", uri: new URL("/vendor-tutorials?topic=operators", origin).toString() } },
           { type: "button", height: "sm", style: "link", action: { type: "uri", label: "掃碼核銷教學", uri: new URL("/vendor-tutorials?topic=branchQr", origin).toString() } }
         ]
@@ -5159,7 +5185,7 @@ async function maybeHandleWorkspaceAgent(db, env, item) {
 async function vendorBrandPlan(db, env, item, origin) {
   return buildVendorBrandChatPlan({
     db, item,
-    buildDashboard: vendor => buildVendorLineDashboardFlex(db, origin, vendor),
+    buildDashboard: vendor => buildVendorLineDashboardFlex(db, origin, vendor, env, item),
     buildPortal: vendor => buildVendorPortalFlex(env, origin, vendor, item, String(item.LINE_user_id || ""))
   });
 }
@@ -5199,7 +5225,7 @@ async function maybeHandleLineDashboardCommand(db, env, item, origin) {
   }
   if(editorRole(editorialRow?.role)){
     let message=editorChatCard(editorialRow.role,origin,buildLiffUrl(env,'/activity-stories-admin'),buildLiffUrl(env,'/editor-workspace?line_login=1'),lotteryUri);
-    if(workspaceIntent===WORKSPACE_INTENTS.DASHBOARD_SUMMARY){message=await withVendorQrDashboardButton({db,item,message});message=await withVendorBrandSwitchButton({db,item,message,surface:"dashboard"});}
+    if(workspaceIntent===WORKSPACE_INTENTS.DASHBOARD_SUMMARY){message=await withVendorQrDashboardButton({db,item,message});message=await withVendorBrandSwitchButton({db,item,message,surface:"dashboard",accountButton:v=>vendorAccountButton(env,item,v)});}
     const lineResult=await replyLineMessages(env,item.replyToken,[message]);
     return {type:'line_dashboard',role:editorialRow.role,ok:lineResult.ok,status:lineResult.status};
   }
@@ -5271,7 +5297,7 @@ async function maybeHandleLineDashboardCommand(db, env, item, origin) {
     }
     if (workspaceIntent === WORKSPACE_INTENTS.DASHBOARD_SUMMARY && result.authorized && result.message) {
       result.message = await withVendorQrDashboardButton({ db, item, message: result.message });
-      result.message = await withVendorBrandSwitchButton({ db, item, message: result.message, surface: "dashboard" });
+      result.message = await withVendorBrandSwitchButton({ db, item, message: result.message, surface: "dashboard", accountButton:v=>vendorAccountButton(env,item,v) });
     }
     const messages = result.message ? [result.message] : [{ type: "text", text: result.text }];
     const lineResult = await replyLineMessages(env, item.replyToken, messages);
@@ -5289,7 +5315,7 @@ async function maybeHandleLineDashboardCommand(db, env, item, origin) {
     let message = subcommand
       ? await buildOwnerLineDashboardSubcommandFlex(db, admin, subcommand)
       : await buildOwnerLineDashboardFlex(db, origin, admin);
-    if (!subcommand) { message = await withVendorQrDashboardButton({ db, item, message }); message = await withVendorBrandSwitchButton({ db, item, message, surface: "dashboard" }); }
+    if (!subcommand) { message = await withVendorQrDashboardButton({ db, item, message }); message = await withVendorBrandSwitchButton({ db, item, message, surface: "dashboard", accountButton:v=>vendorAccountButton(env,item,v) }); }
     const lineResult = await replyLineMessages(env, item.replyToken, [message]);
     await recordLineSystemOutboundMessage(db, {
       lineUserId,
@@ -5303,7 +5329,7 @@ async function maybeHandleLineDashboardCommand(db, env, item, origin) {
 
   const vendor = await findVisibleVendorByLineUserId(db, lineUserId);
   if (vendor && String(vendor.status || "").toLowerCase() === "approved") {
-    const message = await buildVendorLineDashboardFlex(db, origin, vendor);
+    const message = await buildVendorLineDashboardFlex(db, origin, vendor, env, item);
     const lineResult = await replyLineMessages(env, item.replyToken, [message]);
     await recordLineSystemOutboundMessage(db, {
       lineUserId,
@@ -5406,7 +5432,7 @@ async function maybeHandleVendorLineOnboarding(db, env, item, origin) {
     } else {
       const patch = extractVendorFieldsFromLineText(text);
       if (Object.keys(patch).length) {
-        await saveWelfareVendor(db, { ...vendor, ...patch, id: vendor.id, submitted_by_line_user_id: item.LINE_user_id });
+        await saveWelfareVendor(db, { ...vendor, ...patch, vendor_portal_password: "", id: vendor.id, submitted_by_line_user_id: item.LINE_user_id });
         replyText = buildVendorLineStatusReply({ ...vendor, ...patch }, "已更新你提供的資料。");
       } else if (/補件|缺件|查詢進度/.test(text)) {
         replyText = buildVendorLineStatusReply(vendor, "目前申請進度如下。");
@@ -5603,7 +5629,7 @@ async function buildVendorPortalFlex(env, origin, vendor, item, managementLineUs
   let baseParams = "vendor_id=" + encodeURIComponent(vendorId) + "&uid=" + encodeURIComponent(uid);
   if (sig) baseParams += "&sig=" + encodeURIComponent(sig);
   const portalUsername = String(vendor && vendor.vendor_portal_username ? vendor.vendor_portal_username : "").trim();
-  const portalToken = portalUsername || managementLineUserId ? await createVendorPortalToken(env, vendorId, portalUsername, managementLineUserId) : "";
+  const portalToken = portalUsername || managementLineUserId ? await createVendorPortalToken(env, vendorId, portalUsername, managementLineUserId, vendor.vendor_portal_password) : "";
   if (managementLineUserId) {
     // Managed-brand links never fall back to a reusable application UID signature.
     baseParams = "vendor_id=" + encodeURIComponent(vendorId) + "&portal_token=" + encodeURIComponent(portalToken);
@@ -5712,6 +5738,7 @@ async function buildVendorPortalFlex(env, origin, vendor, item, managementLineUs
           [
             button("核銷工作台", posUrl, posTone),
             vendorQrListButton(),
+            ...[vendorAccountButton(env,item,vendor)].filter(Boolean),
             button("修改店家資料", editStoreUrl, "ok"),
             button("查看審核結果", statusUrl, reviewTone)
           ],
@@ -9578,7 +9605,8 @@ async function handleVendorPortalLogin(request, db, env, origin) {
       LIMIT 1
     `).bind(username).first();
     if (!vendor || !vendor.vendor_portal_password) return { success: false, message: "帳號或密碼錯誤。" };
-    if (!constantTimeEqual(String(vendor.vendor_portal_password || ""), password)) return { success: false, message: "帳號或密碼錯誤。" };
+    const salt = vendorCredentialSalt(vendor.vendor_portal_password);
+    if (!constantTimeEqual(vendor.vendor_portal_password, salt ? await hashVendorPassword(password,salt) : password)) return { success: false, message: "帳號或密碼錯誤。" };
     let lineBindingStatus = lineUserId ? "not_bound" : "not_requested";
     if (lineUserId) {
       const submittedUid = String(vendor.submitted_by_line_user_id || "").trim();
@@ -9600,7 +9628,7 @@ async function handleVendorPortalLogin(request, db, env, origin) {
         lineBindingStatus = "bound_to_other_line";
       }
     }
-    const token = await createVendorPortalToken(env, vendor.id, username);
+    const token = await createVendorPortalToken(env, vendor.id, username, "", vendor.vendor_portal_password);
     // Optional verified LINE identity records notification provenance without changing portal authority.
     if (body.line_id_token) {
       const identity = await verifyActivityLineIdentity(env, String(body.line_id_token));
@@ -10069,6 +10097,7 @@ async function saveWelfareVendor(db, data) {
   const now = taiwanNowString();
   const portalUsername = String(data.vendor_portal_username || data.vendorPortalUsername || data.portal_username || data.portalUsername || "").trim();
   const portalPassword = String(data.vendor_portal_password || data.vendorPortalPassword || data.portal_password || data.portalPassword || "").trim();
+  if (portalPassword.length > 128) return { success: false, message: "店家登入密碼最多 128 個字元。" };
   const portalPasswordUpdatedAt = portalPassword ? now : String(data.vendor_portal_password_updated_at || data.vendorPortalPasswordUpdatedAt || "").trim();
   const supplementGuard = typeof VENDOR_SUPPLEMENT_SAVE_GUARD !== "undefined" ? data[VENDOR_SUPPLEMENT_SAVE_GUARD] : null;
   const vendorValues = Array(41).fill("?").join(", ");
@@ -10135,7 +10164,7 @@ async function saveWelfareVendor(db, data) {
     String(data.phone || "").trim(),
     String(data.email || "").trim(),
     portalUsername,
-    portalPassword,
+    portalPassword ? await hashVendorPassword(portalPassword) : "",
     portalPasswordUpdatedAt,
     String(data.category || "未分類").trim(),
     normalizeVendorStatus(data.status || "pending"),
@@ -18983,6 +19012,7 @@ const vendorLoginHtml = `<!doctype html>
         <div class="field"><label>廠商密碼</label><input name="password" type="password" autocomplete="current-password" required></div>
         <button id="submitBtn" class="btn" type="submit">登入廠商專區</button>
       </form>
+      <a class="link" style="margin-top:12px" href="/vendor-account">忘記帳號／密碼</a>
       <div id="msg" class="msg"></div>
     </section>
   </main>

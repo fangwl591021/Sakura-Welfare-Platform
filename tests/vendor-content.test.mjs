@@ -24,7 +24,10 @@ test('admin, application and storefront round-trip independent sanitized fields'
       assert.equal(result.data.vendor.discount_policy, f.row().discount_policy);
     }
     assert.equal(storefront.data.vendor.intro, '<h2>Intro</h2>');
-    assert.equal((await f.apply({ ...f.row(), portal_token: 'token-a', store_intro: '<p>Application intro</p>' })).success, true);
+    const savedHash = f.row().vendor_portal_password;
+    assert.match(savedHash, /^vp1\$/);
+    assert.equal((await f.apply({ ...f.row(), vendor_portal_password: '', portal_token: 'token-a', store_intro: '<p>Application intro</p>' })).success, true);
+    assert.equal(f.row().vendor_portal_password, savedHash);
     assert.equal(f.row().store_intro, '<p>Application intro</p>');
     assert.equal(f.row().discount_policy, '<b>Policy</b>');
     assert.equal((await f.profile({ ...f.row(), portal_token: 'token-a', discount_policy: '<p>New policy</p>' })).success, true);
@@ -36,11 +39,11 @@ test('omitted content is preserved, explicit blanks clear only the selected fiel
   const f = contentFixture();
   try {
     await f.save({ ...f.row(), store_intro: 'Intro' });
-    const data = { ...f.row(), phone: '0412345678' };
+    const data = { ...f.row(), vendor_portal_password: '', phone: '0412345678' };
     delete data.store_intro; delete data.discount_policy;
     await f.save(data);
     assert.equal(f.row().store_intro, 'Intro'); assert.equal(f.row().discount_policy, 'Legacy policy');
-    await f.save({ ...f.row(), store_intro: '' });
+    await f.save({ ...f.row(), vendor_portal_password: '', store_intro: '' });
     assert.equal(f.row().store_intro, ''); assert.equal(f.row().discount_policy, 'Legacy policy');
   } finally { f.close(); }
 });
