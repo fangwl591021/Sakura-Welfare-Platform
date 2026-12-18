@@ -164,6 +164,43 @@ test('existing owner sessions lose paid-push access immediately after whitelist 
   }finally{f.close();}});
 });
 
+test('actual Worker previews ordered images in both modes and rejects too many or invalid images before dispatch', async () => {
+  const f = fixture();
+  try {
+    const images = Array.from({length:5},(_,index)=>({originalContentUrl:`https://paid-push.test/${index}.jpg`}));
+    const imageMessages = images.map(({originalContentUrl})=>({type:'image',originalContentUrl,previewImageUrl:originalContentUrl}));
+    const text = {type:'text',text:'合成文字'};
+    const preview = message=>f.call('owner',{
+      action:'preview',title:'多張圖片隔離預覽',filters:{selectedLineUserIds:[uid(1)]},message,
+    });
+    const saved = f.sqlite.prepare('SELECT message_json FROM welfare_push_previews WHERE id=?');
+    for (const [message,expected] of [
+      [{mode:'official_image',images},imageMessages],
+      [{mode:'official_composite',text:text.text,images:images.slice(0,3),messageOrder:'image_first'},[...imageMessages.slice(0,3),text]],
+      [{mode:'official_image',...images[0]},imageMessages.slice(0,1)],
+    ]) {
+      const response = await preview(message);
+      assert.equal(response.status,200,await response.clone().text());
+      const {data} = await response.json();
+      assert.deepEqual(JSON.parse(saved.get(data.preview_id).message_json),expected);
+      assert.deepEqual(data.messageSummary.split('\n'),expected.map(part=>part.text||'圖片訊息'));
+    }
+    for (const message of [
+      {mode:'official_image',images:[...images,images[0]]},
+      {mode:'official_composite',text:text.text,images},
+      {mode:'official_image',images:[{originalContentUrl:'http://paid-push.test/insecure.jpg'}]},
+    ]) {
+      assert.equal((await preview(message)).status,400);
+    }
+    assert.equal(f.count('welfare_push_previews'),3);
+    assert.equal(f.count('welfare_push_campaigns'),0);
+    assert.equal(f.count('welfare_push_deliveries'),0);
+    assert.equal(networkCalls,0);
+  } finally {
+    f.close();
+  }
+});
+
 test('unsupported methods remain protected and valid owner requests receive 405 without mutations',async()=>{
   const f=fixture();try{const before=f.sqlite.prepare('SELECT total_changes() n').get().n;assert.equal((await f.call('',undefined,{},'PUT')).status,403);assert.equal((await f.call('owner',undefined,{},'PUT')).status,405);assert.equal(f.sqlite.prepare('SELECT total_changes() n').get().n,before);assert.equal(networkCalls,0);}finally{f.close();}
 });

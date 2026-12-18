@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { buildCompositeMessages } from '../src/segment-composite.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { buildCompositeMessages, buildOfficialImageMessages } from '../src/segment-composite.js';
 
 globalThis.fetch = () => { throw new Error('Network is forbidden in segment push tests'); };
 const { handleSegmentPush, getSegmentPushDashboard } = await import('../src/segment-push.js');
@@ -106,6 +106,83 @@ test('composite text and image are locked in one preview and sent once per recip
     const replay=await f.call(send);assert.equal(replay.replayed,true);assert.equal(f.calls.length,2);
     assert.equal(f.count('welfare_push_campaigns'),1);assert.equal(f.count('welfare_push_deliveries'),2);
   }finally{await f.close();}
+});
+
+test('text and three ordered images are confirmed together and sent once in the frozen order', async () => {
+  const f = fixture({buildMessages:async(_db,input)=>buildCompositeMessages(input)});
+  try {
+    const images = [
+      {originalContentUrl:'https://example.test/a.jpg',previewImageUrl:'https://example.test/a-thumb.jpg'},
+      {originalContentUrl:'https://example.test/b.jpg'},
+      {originalContentUrl:'https://example.test/c.jpg'},
+    ];
+    const imageMessages = images.map(({originalContentUrl,previewImageUrl})=>({
+      type:'image',originalContentUrl,previewImageUrl:previewImageUrl||originalContentUrl,
+    }));
+    const text = {type:'text',text:'合成文字'};
+    const message = {mode:'official_composite',text:text.text,images,messageOrder:'image_first'};
+    const expected = [...imageMessages,text];
+    assert.deepEqual(buildCompositeMessages({...message,messageOrder:'text_first'}),[text,...imageMessages]);
+    const preview = await f.preview({}, {message});
+    const stored = f.sqlite.prepare('SELECT * FROM welfare_push_previews').get();
+    assert.deepEqual(JSON.parse(stored.message_json),expected);
+    const revisionOf = messages=>createHash('sha256').update(JSON.stringify({
+      id:stored.id,actor:stored.actor,requestId:stored.request_id,title:stored.title,
+      filters:JSON.parse(stored.filters_json),messages,recipients:JSON.parse(stored.recipients_json),
+      created:stored.created_at,expires:stored.expires_at,
+    })).digest('hex');
+    assert.equal(revisionOf(expected),preview.data.preview_revision);
+    assert.notEqual(revisionOf([imageMessages[1],imageMessages[0],imageMessages[2],text]),preview.data.preview_revision);
+    assert.equal(f.calls.length,0);
+    const send = f.sendBody(preview);
+    await assert.rejects(f.call({...send,message:{...message,images:[...images].reverse()}}),hasStatus(400));
+    assert.equal(f.calls.length,0);
+    await f.call(send);
+    assert.equal(f.calls.length,1);
+    assert.deepEqual(f.calls[0].messages,expected);
+    assert.equal((await f.call(send)).replayed,true);
+    assert.equal(f.calls.length,1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('image-only supports five images and malformed or overflowing content never becomes a preview', async () => {
+  const f = fixture({buildMessages:async(_db,input)=>input.mode==='official_image'
+    ? buildOfficialImageMessages(input)
+    : buildCompositeMessages(input)});
+  try {
+    const images = Array.from({length:5},(_,index)=>({originalContentUrl:`https://example.test/${index}.jpg`}));
+    const imageOnly = {mode:'official_image',images};
+    const imageAndText = {mode:'official_composite',text:'合成文字',images};
+    const preview = await f.preview({}, {message:imageOnly});
+    const saved = f.sqlite.prepare('SELECT message_json FROM welfare_push_previews WHERE id=?');
+    const imageMessages = JSON.parse(saved.get(preview.data.preview_id).message_json);
+    assert.deepEqual(imageMessages.map(row=>row.originalContentUrl),images.map(row=>row.originalContentUrl));
+    const legacy = await f.preview({}, {message:{mode:'official_image',...images[0]}});
+    assert.deepEqual(JSON.parse(saved.get(legacy.data.preview_id).message_json),imageMessages.slice(0,1));
+    assert.equal(buildCompositeMessages({...imageAndText,images:images.slice(0,4)}).length,5);
+    assert.deepEqual(buildCompositeMessages({...imageAndText,text:''}),imageMessages);
+
+    for (const message of [
+      {...imageOnly,images:[...images,images[0]]},
+      imageAndText,
+      {...imageOnly,images:[]},
+      {...imageOnly,images:null},
+      {...imageOnly,images:[{}]},
+      {...imageOnly,images:[{originalContentUrl:'https:example.test/bad.jpg'}]},
+      {...imageOnly,images:[{...images[0],previewImageUrl:'blob:https://example.test/local'}]},
+      {...imageOnly,images:[{originalContentUrl:'https://example.test/'+'x'.repeat(2000)}]},
+      {...imageOnly,originalContentUrl:images[0].originalContentUrl},
+    ]) {
+      await assert.rejects(f.preview({}, {message}),hasStatus(400));
+    }
+    assert.equal(f.count('welfare_push_previews'),2);
+    assert.equal(f.count('welfare_push_campaigns'),0);
+    assert.equal(f.calls.length,0);
+  } finally {
+    await f.close();
+  }
 });
 
 test('empty, stale-selected, unknown or excessive audience conditions cannot become a paid preview',async t=>{

@@ -1,14 +1,28 @@
 import {SegmentPushError} from './segment-audience.js';
+import {MAX_OFFICIAL_MESSAGES, MAX_OFFICIAL_IMAGE_URL_LENGTH} from './segment-composite.js';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UID=/^U[0-9a-f]{32}$/i;
 const fail=(message,status=400)=>{throw new SegmentPushError(message,status);};
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const bytes=value=>new TextEncoder().encode(value).length;
-const contentLimits={messageMode:40,messageText:5000,imageOriginalUrl:2000,imagePreviewUrl:2000,messageOrder:20,templateSelect:200,altText:400,customJson:30000,jsonAltText:400,flexCardTitle:100,flexCardBody:1000,flexCardButton:20,flexCardUrl:1000,deliveryMode:10,scheduledAt:16};
+const contentLimits={messageMode:40,messageText:5000,imageOriginalUrl:MAX_OFFICIAL_IMAGE_URL_LENGTH,imagePreviewUrl:MAX_OFFICIAL_IMAGE_URL_LENGTH,messageOrder:20,templateSelect:200,altText:400,customJson:30000,jsonAltText:400,flexCardTitle:100,flexCardBody:1000,flexCardButton:20,flexCardUrl:1000,deliveryMode:10,scheduledAt:16};
 const filterLimits={keyword:500,tagMode:40,memberType:40,bindStatus:40,factory:300,businessUnit:300,department:500};
 const modes=new Set(['official_text','official_composite','official_image','system_card','system_template','system_json']);
 function checkKeys(value,allowed){for(const key of Object.keys(value))if(!allowed.includes(key))fail('草稿欄位不正確。');}
+function checkDraftImageUrl(value) {
+  if (typeof value !== 'string' || value.length > MAX_OFFICIAL_IMAGE_URL_LENGTH) fail('草稿圖片網址不正確或過長。');
+  if (/^(?:blob|data):/i.test(value.trim())) fail('草稿無法儲存本機圖片，請先上傳。');
+}
+function checkDraftImages(images) {
+  if (!Array.isArray(images) || images.length > MAX_OFFICIAL_MESSAGES) fail('草稿圖片清單格式不正確或超過 5 張。');
+  for (const image of images) {
+    if (!object(image)) fail('草稿圖片格式不正確。');
+    checkKeys(image, ['originalContentUrl', 'previewImageUrl']);
+    checkDraftImageUrl(image.originalContentUrl);
+    if (Object.hasOwn(image, 'previewImageUrl')) checkDraftImageUrl(image.previewImageUrl);
+  }
+}
 function actorOf(deps){const actor=deps?.actor;if(typeof actor!=='string'||!actor||actor.length>300)fail('無權限操作草稿。',403);return actor;}
 function idOf(value){if(typeof value!=='string'||!UUID.test(value))fail('草稿編號不正確。');return value;}
 function revOf(value){if(!Number.isSafeInteger(value)||value<1)fail('草稿版本不正確，請重新載入。');return value;}
@@ -17,7 +31,7 @@ function fieldsOf(body){
   if(title.length>200)fail('草稿名稱不可超過 200 字。');
   const filters=body.filters??{},content=body.content??{},selected=body.selectedLineUserIds??[];
   if(!object(filters)||!object(content)||!Array.isArray(selected)||selected.length>500||selected.some(uid=>typeof uid!=='string'||!UID.test(uid)))fail('草稿內容或受眾格式不正確。');
-  checkKeys(filters,[...Object.keys(filterLimits),'tags','factories','maxRecipients']);checkKeys(content,Object.keys(contentLimits));
+  checkKeys(filters,[...Object.keys(filterLimits),'tags','factories','maxRecipients']);checkKeys(content,[...Object.keys(contentLimits),'images']);
   for(const [key,value] of Object.entries(filters)){
     if(key==='tags'){if(!Array.isArray(value)||value.length>100||value.some(tag=>typeof tag!=='string'||tag.length>200))fail('草稿標籤格式不正確。');}
     else if(key==='factories'){if(!Array.isArray(value)||value.length>100||value.some(factory=>typeof factory!=='string'||!factory.trim()||factory.length>300))fail('草稿廠別格式不正確。');}
@@ -26,13 +40,15 @@ function fieldsOf(body){
   }
   if(filters.factories!==undefined && typeof filters.factory==='string' && filters.factory.trim())fail('草稿廠別條件衝突。');
   for(const [key,value] of Object.entries(content)){
+    if (key === 'images') { checkDraftImages(value); continue; }
     if(typeof value!=='string'||value.length>contentLimits[key])fail('草稿內容不正確或過長。');
     if(key==='messageMode'&&!modes.has(value))fail('草稿訊息類型不正確。');
     if(key==='messageOrder'&&!['text_first','image_first'].includes(value))fail('草稿文字與圖片順序不正確。');
     if(key==='deliveryMode'&&!['immediate','scheduled'].includes(value))fail('草稿傳送方式不正確。');
     if(key==='scheduledAt'&&value){const m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);if(!m)fail('草稿預約時間格式不正確。');const [year,month,day,hour,minute]=m.slice(1).map(Number),ms=Date.UTC(year,month-1,day,hour,minute),d=new Date(ms);if(year<1970||month<1||month>12||day<1||hour>23||minute>59||d.getUTCFullYear()!==year||d.getUTCMonth()+1!==month||d.getUTCDate()!==day||d.getUTCHours()!==hour||d.getUTCMinutes()!==minute)fail('草稿預約時間不正確。');}
-    if((key==='imageOriginalUrl'||key==='imagePreviewUrl')&&/^(?:blob|data):/i.test(value.trim()))fail('草稿無法儲存本機圖片，請先上傳。');
+    if(key==='imageOriginalUrl'||key==='imagePreviewUrl')checkDraftImageUrl(value);
   }
+  if (Object.hasOwn(content, 'images') && (content.imageOriginalUrl?.trim() || content.imagePreviewUrl?.trim())) fail('草稿圖片欄位衝突。');
   const filtersJson=JSON.stringify(filters),contentJson=JSON.stringify(content),selectedJson=JSON.stringify([...new Set(selected)]);
   if(bytes(filtersJson)+bytes(contentJson)+bytes(selectedJson)>48000)fail('草稿內容過大。',413);
   return {title,filtersJson,contentJson,selectedJson};

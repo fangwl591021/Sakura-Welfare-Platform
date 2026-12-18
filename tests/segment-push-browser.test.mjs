@@ -78,7 +78,7 @@ const options={factories:[{value:'烏日二廠',label:'烏日二廠'},{value:'�
 const defer=()=>{let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};};
 async function setup(browser,config={}){
   const context=await browser.newContext({viewport:{width:config.width||1366,height:900}}),calls=[],uploads=[],editorContextCalls=[],errors=[],external=[],dialogs=[];
-  let previewNumber=0,lastRequest='',html;
+  let previewNumber=0,lastRequest='',html,savedDraft;
   if(worker){const response=await worker.fetch(new Request(origin+'/line-segment-push'),{},{});assert.equal(response.status,200);html=await response.text();}
   else html=await readFile(new URL('../src/line-segment-push.html',import.meta.url),'utf8');
   const result={status:'sent',recipientCount:2,successCount:2,failedCount:0,unknownCount:0,notSentCount:0,results:[]};
@@ -100,12 +100,14 @@ async function setup(browser,config={}){
     if(url.origin==='https://synthetic.invalid'&&['/preview.jpg','/original.jpg'].includes(url.pathname))return route.fulfill({status:200,contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=','base64')});
     if(url.origin!==origin){external.push(request.method()+' '+url.origin);return route.abort();}
     if(url.pathname==='/favicon.ico')return route.fulfill({status:204,body:''});
-    if(url.pathname==='/mock-push-image.jpg')return route.fulfill({status:200,contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=','base64')});
+    if(/^\/mock-push-image(?:-\d+)?\.jpg$/.test(url.pathname))return route.fulfill({status:200,contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=','base64')});
     if(url.pathname==='/admin-api/segment-push-image'){
       assert.equal(request.method(),'POST');uploads.push({body:request.postDataBuffer(),contentType:request.headers()['content-type']});
+      const uploadNumber=uploads.length;
       if(config.uploadGate)await config.uploadGate.promise;
       if(config.uploadFail)return route.fulfill({status:503,json:{success:false,message:'模擬圖片上傳失敗'}});
-      return route.fulfill({json:{success:true,originalContentUrl:origin+'/mock-push-image.jpg',previewImageUrl:origin+'/mock-push-image.jpg',width:1024,height:768}});
+      const imageUrl=origin+(config.indexedUploads?`/mock-push-image-${uploadNumber}.jpg`:'/mock-push-image.jpg');
+      return route.fulfill({json:{success:true,originalContentUrl:imageUrl,previewImageUrl:imageUrl,width:1024,height:768}});
     }
 
     if(url.pathname==='/line-segment-push')return route.fulfill({contentType:'text/html',body:html});
@@ -142,6 +144,13 @@ async function setup(browser,config={}){
       return route.fulfill({json:{success:true,data:{...result,recipientCount:config.count||2,successCount:config.count||2}}});
     }
     if(body.action==='status')return route.fulfill({json:{success:true,data:{...result,...config.status}}});
+    if(config.indexedUploads&&body.action==='draft.save'){
+      const {title,content,filters,selectedLineUserIds}=body;
+      savedDraft={id:'00000000-0000-4000-8000-000000010000',revision:1,updatedAt:Date.now(),title,content,filters,selectedLineUserIds};
+      return route.fulfill({json:{success:true,data:{id:savedDraft.id,revision:savedDraft.revision}}});
+    }
+    if(config.indexedUploads&&body.action==='draft.list')return route.fulfill({json:{success:true,data:{drafts:savedDraft?[savedDraft]:[]}}});
+    if(config.indexedUploads&&body.action==='draft.get'&&body.id===savedDraft?.id)return route.fulfill({json:{success:true,data:{draft:savedDraft,requiresAudienceReview:true}}});
     errors.push('Unknown action '+body.action);return route.abort();
   });
   const page=await context.newPage();page.setDefaultTimeout(8000);page.on('pageerror',error=>errors.push(error.message));
@@ -324,6 +333,74 @@ test('full-screen content drawer supports text plus uploaded image safely',{time
    assert.equal(h.calls.filter(call=>call.action==='send').length,0);await h.clean();
   }finally{await h.close();}
  });}finally{await browser.close();}
+});
+
+test('three uploaded images follow the current order from the drawer through reviewed push', {timeout:60000}, async()=>{
+  const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL||'chrome'});
+  const h=await setup(browser,{width:390,indexedUploads:true});
+  try {
+    await h.selectAll();
+    await h.openEditor();
+    await h.page.locator('#messageText').fill('合成多張圖片通知');
+    await h.page.locator('#addImageMode').click();
+    const imageData=await syntheticPng(h.page);
+    const imageFile=number=>({name:`poster-${number}.png`,mimeType:'image/png',buffer:imageData});
+    const imageUrl=number=>`${origin}/mock-push-image-${number}.jpg`;
+    const imagePayload=order=>order.map(number=>({originalContentUrl:imageUrl(number),previewImageUrl:imageUrl(number)}));
+    const previewOrder=()=>h.page.locator('#messagePreview img').evaluateAll(images=>images.map(image=>image.src));
+    const upload=async(fileNumbers,total)=>{
+      await h.page.locator('#pushImageFile').setInputFiles(fileNumbers.map(imageFile));
+      assert.equal(await h.page.locator('#previewBtn').isDisabled(),true,'selected files require upload before review');
+      assert.equal(await h.page.locator('#sendBtn').isDisabled(),true);
+      assert.equal(await h.page.locator('#draftSaveBtn').isDisabled(),true);
+      await h.page.locator('#uploadImageBtn').click();
+      await h.page.waitForFunction(count=>document.querySelectorAll('#messagePreview img').length===count && !document.getElementById('previewBtn').disabled,total);
+    };
+    await upload([1],1);
+    await h.page.locator('#addPushImage').click();
+    await upload([2,3],3);
+    assert.deepEqual(await previewOrder(),[1,2,3].map(imageUrl));
+    assert.equal(h.uploads.length,3);
+    assert.equal(await h.page.locator('#messagePreview .preview-message-text').innerText(),'合成多張圖片通知');
+
+    await h.preview();
+    assert.deepEqual(h.calls.findLast(call=>call.action==='preview').message.images,imagePayload([1,2,3]));
+    await h.openEditor();
+    const imageList=h.page.locator('#pushImagesList');
+    await imageList.getByRole('button',{name:/第\s*3\s*張圖片上移/}).click();
+    assert.equal(await h.page.locator('#sendBtn').isDisabled(),true,'moving an image invalidates the previous review');
+    assert.deepEqual(await previewOrder(),[1,3,2].map(imageUrl));
+    await imageList.getByRole('button',{name:/第\s*1\s*張圖片移除/}).click();
+    assert.deepEqual(await previewOrder(),[3,2].map(imageUrl));
+    await h.page.locator('#addPushImage').click();
+    await upload([4],3);
+    assert.deepEqual(await previewOrder(),[3,2,4].map(imageUrl));
+    await h.page.locator('#messageOrder').selectOption('image_first');
+    assert.deepEqual(await h.page.locator('#messagePreview').evaluate(el=>[...el.children].map(child=>child.tagName)),['IMG','IMG','IMG','DIV']);
+
+    await h.page.locator('#draftSaveBtn').click();
+    await h.page.waitForFunction(()=>document.getElementById('draftSelect').value&&!document.getElementById('draftLoadBtn').disabled);
+    assert.deepEqual(h.calls.findLast(call=>call.action==='draft.save').content.images,imagePayload([3,2,4]));
+    await imageList.getByRole('button',{name:'第 1 張圖片移除'}).click();
+    await h.page.locator('#draftLoadBtn').click();
+    await h.page.waitForFunction(()=>!document.getElementById('previewBtn').disabled);
+    assert.deepEqual(await previewOrder(),[3,2,4].map(imageUrl));
+    assert.equal(await h.page.locator('#messageOrder').inputValue(),'image_first');
+
+    await h.preview();
+    const reviewed=h.calls.findLast(call=>call.action==='preview');
+    assert.equal(reviewed.message.mode,'official_composite');
+    assert.equal(reviewed.message.messageOrder,'image_first');
+    assert.equal(reviewed.message.text,'合成多張圖片通知');
+    assert.deepEqual(reviewed.message.images,imagePayload([3,2,4]));
+    await h.page.locator('#sendBtn').click();
+    await h.page.waitForFunction(()=>!document.getElementById('statusBtn').disabled);
+    assert.equal(h.calls.filter(call=>call.action==='send').length,1);
+    await h.clean();
+  } finally {
+    await h.close();
+    await browser.close();
+  }
 });
 
 test('failed image upload cannot retain a valid preview or silently send stale content',{timeout:60000},async()=>{

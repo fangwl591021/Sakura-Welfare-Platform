@@ -53,6 +53,42 @@ test('legacy single and new multiple factory drafts round-trip without preview o
  }finally{f.close();}
 });
 
+test('legacy and ordered multiple image drafts round-trip across composer modes', async () => {
+  const f = fixture();
+  try {
+    const images = [
+      {originalContentUrl:'https://example.test/p1.jpg',previewImageUrl:'https://example.test/t1.jpg'},
+      {originalContentUrl:'https://example.test/p2.jpg'},
+      {originalContentUrl:'https://example.test/p3.jpg',previewImageUrl:''},
+    ];
+    for (const content of [
+      {messageMode:'official_image',imageOriginalUrl:'https://example.test/legacy.jpg',imagePreviewUrl:''},
+      {messageMode:'official_composite',messageText:'合成草稿',messageOrder:'image_first',images},
+      {messageMode:'system_card',flexCardTitle:'合成卡片',images},
+    ]) {
+      const created = (await f.call('admin:a',save({content}))).data;
+      const loaded = (await f.call('admin:a',{action:'draft.get',id:created.id})).data.draft;
+      assert.deepEqual(loaded.content,content);
+    }
+    for (const content of [
+      {images:'https://example.test/bad.jpg'},
+      {images:Array(6).fill(images[0])},
+      {images:[{}]},
+      {images:[{originalContentUrl:'blob:https://example.test/unsaved'}]},
+      {images:[{originalContentUrl:'https://example.test/ok.jpg',previewImageUrl:'data:image/png;base64,abc'}]},
+      {images:[{...images[0],file:'arbitrary'}]},
+      {images,imageOriginalUrl:'https://example.test/legacy.jpg'},
+    ]) {
+      await assert.rejects(f.call('admin:a',save({content})),e=>e.status===400);
+    }
+    for (const table of ['welfare_push_previews','welfare_push_campaigns','welfare_push_deliveries']) {
+      assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM '+table).get().n,0);
+    }
+  } finally {
+    f.close();
+  }
+});
+
 test('rejects malformed identity, arbitrary data, unsupported fields, blob images and excessive input',async()=>{
  const f=fixture();try{
   await assert.rejects(f.call('',save()),e=>e.status===403);

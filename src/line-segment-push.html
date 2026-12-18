@@ -20,6 +20,7 @@
     .content-summary .content-log{margin-top:20px}.content-drawer{position:fixed;inset:0;margin:0 0 0 auto;padding:0;width:100vw;height:100dvh;max-width:none;max-height:none;border:0;background:#f5f7fa;overflow-y:auto;box-shadow:-12px 0 40px rgba(15,23,42,.2)}.content-drawer[open]{animation:drawer-in .2s ease-out}.content-drawer::backdrop{background:rgba(15,23,42,.38)}@keyframes drawer-in{from{transform:translateX(100%)}to{transform:translateX(0)}}.drawer-head{position:sticky;top:0;z-index:3;display:flex;justify-content:space-between;align-items:center;gap:16px;background:white;border-bottom:1px solid var(--line);padding:16px 24px}.drawer-head h2{font-size:22px;margin:0}.drawer-head p{margin:5px 0 0;color:var(--muted)}.drawer-status{margin:0;padding:10px 24px;color:#475569;min-height:20px}.drawer-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,420px);gap:24px;padding:24px;max-width:1440px;margin:auto}.drawer-editor,.drawer-preview{background:#fff;border:1px solid var(--line);border-radius:12px;padding:24px;min-width:0}.drawer-preview h3{margin:0 0 6px}.drawer-preview .hint{margin:0 0 16px}.drawer-editor textarea{min-height:180px}.drawer-editor details{margin:16px 0}.drawer-editor summary{cursor:pointer;font-weight:700;color:#40516b}.upload-zone{margin-top:16px;padding:18px;border:1px dashed #94a3b8;border-radius:10px;background:#f8fafc}.upload-zone label{font-weight:850}.upload-zone-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.dismiss-button{border:0;background:transparent;color:#475569;font-size:28px;line-height:1;min-width:44px;min-height:44px;cursor:pointer;border-radius:8px}.dismiss-button:hover{background:#eef2f7}.dismiss-button:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}.dismiss-button:disabled{opacity:.4;cursor:not-allowed}.upload-zone input[type=file]{display:block;max-width:100%;margin:12px 0}.upload-actions{display:flex;gap:8px;flex-wrap:wrap}.chat-preview{background:#dbe8f7;padding:18px;border-radius:12px;min-height:280px}.chat-preview-title{font-weight:850;margin-bottom:12px}.chat-preview .preview-box{background:transparent;border:0;border-radius:0;padding:0;white-space:normal;min-height:0}.preview-message-text{background:#fff;border-radius:10px;padding:12px 14px;margin-bottom:10px;white-space:pre-wrap;overflow-wrap:anywhere}.preview-message-image{display:block;max-width:100%;max-height:420px;object-fit:contain;border-radius:10px;background:#fff;margin-top:10px}.preview-message-separator{border:0;border-top:1px solid #e2e8f0;margin:12px 0}.preview-note{color:#64748b}.flex-card-preview{background:#fff;border-radius:10px;overflow:hidden}.flex-card-preview img{display:block;width:100%;aspect-ratio:20/13;object-fit:cover}.flex-card-copy{padding:16px;white-space:pre-wrap;overflow-wrap:anywhere}.flex-card-title{font-size:18px;font-weight:800}.flex-card-body{margin-top:8px}.flex-card-button{display:block;margin:0 16px 16px;background:#06c755;color:#fff;padding:11px;border-radius:6px;text-align:center;font-weight:700}.content-drawer .btn:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}@media(max-width:800px){.drawer-layout{grid-template-columns:1fr;padding:14px;gap:14px}.drawer-editor,.drawer-preview{padding:16px}.drawer-head{padding:14px}.drawer-head p{font-size:13px}.content-drawer{height:100dvh}}
 
     /* The content composer follows the LINE message editor layout. */
+    .push-images{margin-bottom:14px}.push-images-head,.push-image-row,.push-image-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.push-images-head{justify-content:space-between}.push-images-head .hint{margin:0}.push-images-list{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:6px}.push-image-row{border:1px solid var(--line);border-radius:8px;padding:6px 8px}.push-image-row.selected{border-color:#5482b4;background:#eff6ff}.push-image-name{flex:1;min-width:96px;overflow-wrap:anywhere}.push-image-actions button{padding:6px 9px}
     .content-drawer{background:#fff}.drawer-head{padding:18px 32px;box-shadow:0 1px 0 #e5e7eb}.drawer-head h2{font-size:23px}.drawer-head .btn{white-space:nowrap}.drawer-layout{grid-template-columns:minmax(0,1fr) minmax(300px,390px);max-width:1500px;gap:32px;padding:24px 32px 48px}.drawer-editor{border:0;border-radius:0;padding:0}.drawer-preview{align-self:start;position:sticky;top:95px;padding:0;border:1px solid #cbd5e1;border-radius:6px;overflow:hidden;box-shadow:0 4px 18px #0f172a1a}.composer-intro{padding:10px 0 22px;border-bottom:1px solid #e5e7eb;margin-bottom:24px}.composer-intro h3{font-size:19px;margin:0 0 6px}.composer-intro p{margin:0;color:#64748b;line-height:1.6}.composer-heading{margin:24px 0 8px;font-size:17px}.mode-toolbar{display:flex;align-items:stretch;gap:4px;flex-wrap:wrap;padding:8px;border:1px solid #d5dbe3;border-bottom:0;border-radius:6px 6px 0 0;background:#f6f7f9}.mode-tool{min-height:46px;display:inline-flex;align-items:center;gap:7px;padding:8px 12px;border:1px solid transparent;border-radius:5px;background:transparent;color:#334155;font-size:14px;font-weight:650}.mode-tool:hover{background:#e7edf0}.mode-tool[aria-pressed=true]{background:#e3f8ec;border-color:#99e7ba;color:#007d38}.mode-tool:focus-visible{outline:3px solid #60a5fa;outline-offset:1px}.mode-tool:disabled{opacity:.45;cursor:not-allowed}.mode-tool svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}.composer-body{border:1px solid #d5dbe3;border-radius:0 0 6px 6px;padding:20px;min-height:180px}.composer-body .field label{font-size:14px;font-weight:650;color:#374151}.composer-body textarea{min-height:190px}.source-details{margin:14px 0 0!important;padding:0}.source-details summary{font-size:13px;color:#64748b!important;font-weight:500!important}.source-details .field{margin:12px 0 0}.drawer-preview h3{margin:0;padding:13px 16px;background:#3f4143;color:#fff;font-size:16px}.preview-caption{padding:12px 16px 8px;background:#fff}.drawer-preview .preview-caption .hint{margin:0;font-size:13px}.preview-tab{display:inline-block;margin:8px 0 0;color:#257c50;font-weight:700;border-bottom:2px solid #06c755;padding:0 3px 6px}.chat-preview{border-radius:0;background:#8eadd5;min-height:400px;padding:20px}.chat-preview-title{color:#28384e;font-size:13px}.chat-preview .preview-message-text{max-width:90%}.drawer-editor .field input:focus,.drawer-editor .field textarea:focus,.drawer-editor .field select:focus{outline:2px solid #60a5fa;outline-offset:1px}
     @media(max-width:800px){.drawer-layout{grid-template-columns:1fr;gap:24px;padding:18px 16px 32px}.drawer-head{padding:14px 16px}.drawer-editor{padding:0;border:0}.drawer-preview{position:static;padding:0}.mode-toolbar{gap:2px}.mode-tool{font-size:13px;padding:8px}.composer-body{padding:16px}.chat-preview{min-height:260px}}
     .push-header-panels{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:12px;margin-bottom:12px;align-items:stretch}@media(max-width:800px){.push-header-panels{grid-template-columns:1fr}}
@@ -196,7 +197,11 @@
         <div id="officialTextFields"><div class="field"><label for="messageText">文字內容</label><textarea id="messageText">您好，福委會有新的員工專屬優惠內容，請點開 LINE 官方帳號查看。</textarea></div><button class="btn" type="button" id="addImageMode">＋ 加入圖片</button></div>
         <div id="flexCardFields" style="display:none"><div class="field"><label for="flexCardTitle">卡片標題（必填）</label><input id="flexCardTitle" maxlength="100" placeholder="輸入標題"></div><div class="field"><label for="flexCardBody">卡片內文（最多 1000 字）</label><textarea id="flexCardBody" maxlength="1000" placeholder="輸入內文"></textarea></div><div class="field"><label for="flexCardButton">按鈕文字（選填，最多 20 字）</label><input id="flexCardButton" maxlength="20" placeholder="例如：查看詳情"></div><div class="field"><label for="flexCardUrl">按鈕連結（填寫按鈕文字時必填 HTTPS 網址）</label><input id="flexCardUrl" maxlength="1000" placeholder="https://..."></div><button class="btn" type="button" id="flexCardImageOpen">＋ 設定卡片圖片</button></div>
         <div id="officialImageFields" style="display:none">
-          <div class="upload-zone"><div class="upload-zone-head"><label for="pushImageFile">選擇圖片</label><button class="dismiss-button" type="button" id="dismissImageChoice" aria-label="關閉圖片選擇，保留已上傳圖片">×</button></div><p class="hint">從電腦或手機選擇 JPG、PNG、WebP 或 HEIC 圖片（HEIC 依裝置支援），上傳後可與文字一起推播。圖片網址供 LINE 讀取，取得網址的人也可以查看圖片。</p><input id="pushImageFile" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"><div class="upload-actions"><button class="btn" type="button" id="uploadImageBtn">上傳圖片</button><button class="btn" type="button" id="cancelImageBtn">取消待上傳</button><button class="btn" type="button" id="removeImageBtn">移除圖片</button></div><p id="uploadStatus" class="hint" role="status" aria-live="polite">尚未上傳圖片。</p></div>
+          <section id="pushImagesEditor" class="push-images" aria-label="推播圖片順序" hidden>
+            <div class="push-images-head"><button class="btn" type="button" id="addPushImage">＋ 新增圖片</button><p id="pushImageLimit" class="hint" aria-live="polite"></p></div>
+            <ol id="pushImagesList" class="push-images-list"></ol>
+          </section>
+          <div class="upload-zone"><div class="upload-zone-head"><label for="pushImageFile">選擇圖片</label><button class="dismiss-button" type="button" id="dismissImageChoice" aria-label="關閉圖片選擇，保留已上傳圖片">×</button></div><p class="hint">可上傳 JPG、PNG、WebP 或 HEIC 圖片（HEIC 依裝置支援）。取得圖片網址的人可以查看圖片。</p><input id="pushImageFile" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"><div class="upload-actions"><button class="btn" type="button" id="uploadImageBtn">上傳圖片</button><button class="btn" type="button" id="cancelImageBtn">取消待上傳</button><button class="btn" type="button" id="removeImageBtn">移除圖片</button></div><p id="uploadStatus" class="hint" role="status" aria-live="polite">尚未上傳圖片。</p></div>
           <div class="field"><button class="btn" id="aiWorksOpen" type="button">選擇我的 AI 作品</button><div id="aiWorksPanel" hidden><p class="hint">只顯示您已完成的作品。選用時會建立 LINE 可讀取的圖片副本；取得該網址的人也能查看。選用不會發送訊息。</p><div id="aiWorksList" aria-live="polite"></div><button class="btn" id="aiWorksNext" type="button" hidden>載入更多作品</button><button class="btn" id="aiWorksClose" type="button">關閉作品清單</button></div></div>
           <details><summary>進階：使用圖片網址</summary><p class="hint">外部網址內容可能變動，建議直接上傳圖片。</p><div class="field"><label for="imageOriginalUrl">原圖 URL</label><input id="imageOriginalUrl" placeholder="https://..."></div><div class="field"><label for="imagePreviewUrl">預覽圖 URL</label><input id="imagePreviewUrl" placeholder="https://..."></div></details>
         </div>
@@ -247,6 +252,8 @@
     }
     const displayTag = tag => displayedTagNames.get(tag) ?? displayKnown(tagNames,tag);
     let imagePending=false,imageUploading=false,flexImageOpen=false,draftBusy=false,scheduleBusy=false,scheduleUncertain=null,currentDraft=null,draftRevisions=new Map(),pendingSessionReload=false;
+    const newPushImage = (originalContentUrl="",previewImageUrl="") => ({originalContentUrl,previewImageUrl,file:null,name:""});
+    let pushImages=[newPushImage()], selectedPushImage=0;
     const filterIds = ["keyword","tagMode","bindStatus","businessUnit","department","maxRecipients"];
     const contentIds = ["campaignTitle","messageMode","messageText","messageOrder","imageOriginalUrl","imagePreviewUrl","templateSelect","altText","customJson","jsonAltText","flexCardTitle","flexCardBody","flexCardButton","flexCardUrl"];
     function toast(text) { $("toast").textContent=text;$("toast").classList.add("show");if($("contentDrawer").open)$("drawerStatus").textContent=text;setTimeout(()=>$("toast").classList.remove("show"),3000); }
@@ -341,9 +348,9 @@
       $("lineAuthRefresh").disabled=locked || !!scheduleUncertain || !!(state.lastRequest && ["unknown","sending","needs_review","partial"].includes(state.lastRequest.status));
       for(const id of filterIds) $(id).disabled=locked || !state.dashboardReady;
       $("factorySelector").setAttribute("aria-disabled",String(locked || !state.dashboardReady));$("factoryClear").disabled=locked || !state.dashboardReady || !state.selectedFactories.length;document.querySelectorAll("#factoryChoices input,#factoryTagChoices input").forEach(control=>control.disabled=locked || !state.dashboardReady);
-      for(const id of contentIds) $(id).disabled=locked || (imageUploading && ["messageMode","imageOriginalUrl","imagePreviewUrl"].includes(id));
+      for(const id of contentIds) $(id).disabled=locked || (id==="messageMode" && (imageUploading || imagePending)) || (imageUploading && ["messageText","imageOriginalUrl","imagePreviewUrl"].includes(id));
       $("filterBtn").disabled=locked || !state.dashboardReady;$("reloadBtn").disabled=locked;
-      document.querySelectorAll(".mode-tool").forEach(control=>control.disabled=locked || imageUploading);
+      document.querySelectorAll(".mode-tool").forEach(control=>control.disabled=locked || imageUploading || imagePending);
       document.querySelectorAll("#memberTypeChips button,#tagList input,#audienceBody input").forEach(control=>control.disabled=locked || !state.dashboardReady || (control.closest("#audienceBody") && !state.audienceReady));
       $("selectAllBtn").disabled=locked || !state.audienceReady || !state.rows.length;
       $("clearSelectionBtn").disabled=locked || !state.selected.size;
@@ -357,7 +364,11 @@
       $("sendBtn").textContent=state.phase==="sending"?"送出處理中…":"確認送出推播";
       $("statusBtn").disabled=locked || !state.lastRequest;
       for(const id of ["draftSaveBtn","draftSaveNewBtn","draftSelect","draftListBtn","draftLoadBtn","draftDeleteBtn"])$(id).disabled=locked || imageUploading || imagePending || state.phase==="previewing";
-      $("flexCardImageOpen").disabled=locked || imageUploading;$("dismissImageChoice").disabled=locked || imageUploading;$("pushImageFile").disabled=locked || imageUploading;$("uploadImageBtn").disabled=locked || imageUploading || !$("pushImageFile").files.length;$("cancelImageBtn").disabled=locked || imageUploading || !imagePending;$("removeImageBtn").disabled=locked || imageUploading;
+      $("flexCardImageOpen").disabled=locked || imageUploading;$("dismissImageChoice").disabled=locked || imageUploading;$("pushImageFile").disabled=locked || imageUploading;$("uploadImageBtn").disabled=locked || imageUploading || !imagePending;$("cancelImageBtn").disabled=locked || imageUploading || !imagePending;$("removeImageBtn").disabled=locked || imageUploading;
+      $("addPushImage").disabled=locked || imageUploading || pushImages.length>=pushImageCapacity();
+      document.querySelectorAll("#pushImagesList button").forEach(button=>{
+        button.disabled=locked || imageUploading || button.dataset.edge==="true";
+      });
     }
     function invalidateReview(message="條件或內容已變更，請重新預覽後再送出。") {
       state.generation++;state.review=null;clearTimeout(state.expiryTimer);
@@ -475,6 +486,117 @@
       state.audienceTimer=setTimeout(refreshAudience,id==="keyword"?180:0);
     }
     function safeImageUrl(value) { try {const url=new URL(String(value||'').trim());return url.protocol==='https:'&&!url.username&&!url.password?url.href:'';} catch {return '';} }
+    function isPushImageMode(mode=$("messageMode").value) {
+      return mode==="official_image" || mode==="official_composite";
+    }
+    function pushImageCapacity() {
+      return $("messageMode").value==="official_composite" && $("messageText").value.trim() ? 4 : 5;
+    }
+    const currentPushImage = () => pushImages[$("messageMode").value==="system_card" ? 0 : selectedPushImage];
+    const hasImageUrl = image => Boolean(image.originalContentUrl.trim() || image.previewImageUrl.trim());
+    function loadImageEditor(message) {
+      const image=currentPushImage();
+      $("pushImageFile").value="";
+      $("imageOriginalUrl").value=image.originalContentUrl;
+      $("imagePreviewUrl").value=image.previewImageUrl;
+      $("uploadStatus").textContent=message || (image.file
+        ? image.file.name+" 尚未上傳。" : hasImageUrl(image) ? "已使用目前圖片。" : "尚未上傳圖片。");
+    }
+    function imagesChanged(message) {
+      imagePending=pushImages.some(image=>image.file);
+      invalidateReview(message);
+      renderMessagePreview();
+    }
+    function selectPushImage(index) {
+      selectedPushImage=index;
+      loadImageEditor();
+      renderPushImageList();
+    }
+    function movePushImage(index,offset) {
+      const next=index+offset;
+      if(busy()||imageUploading||next<0||next>=pushImages.length)return;
+      const selected=currentPushImage();
+      const [image]=pushImages.splice(index,1);
+      pushImages.splice(next,0,image);
+      selectedPushImage=pushImages.indexOf(selected);
+      imagesChanged();
+    }
+    function removePushImage(index) {
+      if(busy()||imageUploading)return;
+      const selected=currentPushImage();
+      pushImages.splice(index,1);
+      if(!pushImages.length)pushImages.push(newPushImage());
+      const previousIndex=pushImages.indexOf(selected);
+      selectedPushImage=previousIndex>=0?previousIndex:Math.min(index,pushImages.length-1);
+      loadImageEditor("已移除圖片。");
+      imagesChanged();
+    }
+    function discardPendingImages() {
+      const selected=currentPushImage();
+      pushImages=pushImages.filter((image,index)=>index===0||!image.file||hasImageUrl(image));
+      for(const image of pushImages)image.file=null;
+      selectedPushImage=Math.max(0,pushImages.indexOf(selected));
+      imagePending=false;
+    }
+    function renderPushImageList() {
+      const multi=isPushImageMode(), list=$("pushImagesList");
+      $("pushImagesEditor").hidden=!multi;
+      $("pushImageFile").multiple=multi;
+      $("addPushImage").disabled=busy()||imageUploading||pushImages.length>=pushImageCapacity();
+      list.replaceChildren();
+      if(!multi)return;
+      const capacity=pushImageCapacity();
+      $("pushImageLimit").textContent=pushImages.length>capacity
+        ? "加上文字後最多 "+capacity+" 張圖片，請移除一張或清空文字。"
+        : "目前 "+pushImages.filter(hasImageUrl).length+" 張，每次最多 "+capacity+" 張，可一次選多張。";
+      for(const [index,image] of pushImages.entries()){
+        const label="第 "+(index+1)+" 張";
+        const row=document.createElement("li");
+        row.className="push-image-row"+(index===selectedPushImage?" selected":"");
+        const button=(text,description,action,edge=false)=>{
+          const control=document.createElement("button");
+          control.type="button";
+          control.className="btn";
+          control.textContent=text;
+          if(description)control.setAttribute("aria-label",description);
+          control.dataset.edge=String(edge);
+          control.disabled=busy()||imageUploading||edge;
+          control.addEventListener("click",action);
+          return control;
+        };
+        const edit=button(label,"",()=>selectPushImage(index));
+        edit.setAttribute("aria-pressed",String(index===selectedPushImage));
+        const name=document.createElement("span");
+        name.className="push-image-name";
+        name.textContent=image.file?(image.file.name+"（待上傳）"):(image.name || (hasImageUrl(image)?"已加入":"尚未加入"));
+        const actions=document.createElement("span");
+        actions.className="push-image-actions";
+        actions.append(
+          button("上移",label+"圖片上移",()=>movePushImage(index,-1),index===0),
+          button("下移",label+"圖片下移",()=>movePushImage(index,1),index===pushImages.length-1),
+          button("移除",label+"圖片移除",()=>removePushImage(index))
+        );
+        row.append(edit,name,actions);
+        list.append(row);
+      }
+    }
+    function collectPushImages(mode) {
+      if(pushImages.length>pushImageCapacity())throw new Error("圖片與文字合計最多 5 則，請移除多餘圖片。");
+      const images=[];
+      for(const [index,image] of pushImages.entries()){
+        const originalContentUrl=image.originalContentUrl.trim();
+        const previewImageUrl=image.previewImageUrl.trim();
+        if(!originalContentUrl&&!previewImageUrl){
+          if(pushImages.length>1 || mode==="official_image")throw new Error("請加入第 "+(index+1)+" 張圖片或移除該欄位。");
+          continue;
+        }
+        if(!safeImageUrl(originalContentUrl)||(previewImageUrl&&!safeImageUrl(previewImageUrl))){
+          throw new Error("請提供有效的 HTTPS 圖片網址（第 "+(index+1)+" 張）。");
+        }
+        images.push({originalContentUrl,previewImageUrl:previewImageUrl||originalContentUrl});
+      }
+      return images;
+    }
     // The library displays updated_at verbatim. Keep the same value so similarly
     // named records can be matched to the library without timezone ambiguity.
     function flexTemplateLabel(template) {
@@ -540,7 +662,7 @@
       root.append(make(contents));if(unsupported){const note=document.createElement('p');note.className='flex-preview-warning';note.textContent='部分元素或版面無法完整模擬，請確認內容。';root.append(note);}
     }
     function renderMessagePreview() {
-      const mode=$("messageMode").value,isText=mode==='official_text'||mode==='official_composite',isImage=mode==='official_image'||mode==='official_composite';
+      const mode=$("messageMode").value,isText=mode==='official_text'||mode==='official_composite',isImage=isPushImageMode(mode);
       document.querySelectorAll('.mode-tool').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.messageMode===mode)));
       $("messageOrderField").style.display=mode==='official_composite'?"":"none";
       const imageFirst=mode==='official_composite'&&$("messageOrder").value==='image_first';
@@ -555,16 +677,29 @@
       $("officialTextFields").style.display=isText?"":"none";$("flexCardFields").style.display=mode==='system_card'?"":"none";$("officialImageFields").style.display=(isImage||imagePending||(mode==='system_card'&&flexImageOpen))?"":"none";$("flexCardImageOpen").style.display=flexImageOpen?"none":"";
       $("addImageMode").style.display=mode==='official_text'?"":"none";
       $("templateFields").style.display=mode==='system_template'?"":"none";$("jsonFields").style.display=mode==='system_json'?"":"none";
+      renderPushImageList();
       const preview=$("messagePreview");preview.replaceChildren();
       const textNode=value=>{const p=document.createElement('div');p.className='preview-message-text';p.textContent=value;preview.append(p);};
-      const message=$("messageText").value.trim(),imageUrl=safeImageUrl($("imagePreviewUrl").value)||safeImageUrl($("imageOriginalUrl").value);
-      $("previewMessageHint").textContent=isText&&message&&isImage&&imageUrl?'文字與圖片會依序作為兩則訊息。':'實際訊息以預覽確認內容為準。';
-      const imageNode=()=>{if(isImage&&imageUrl){const img=document.createElement('img');img.className='preview-message-image';img.alt='圖片預覽';img.referrerPolicy='no-referrer';img.src=imageUrl;preview.append(img);}};
+      const message=$("messageText").value.trim();
+      const previewUrls=isImage?pushImages.map(image=>safeImageUrl(image.previewImageUrl)||safeImageUrl(image.originalContentUrl)).filter(Boolean):[];
+      $("previewMessageHint").textContent=isText&&message&&previewUrls.length===1
+        ? "文字與圖片會依序作為兩則訊息。"
+        : previewUrls.length>1 ? "含 "+previewUrls.length+" 張圖片，依設定順序傳送。" : "實際訊息以預覽確認內容為準。";
+      const imageNode=()=>{
+        for(const [index,url] of previewUrls.entries()){
+          const img=document.createElement("img");
+          img.className="preview-message-image";
+          img.alt=previewUrls.length>1?"第 "+(index+1)+" 張圖片預覽":"圖片預覽";
+          img.referrerPolicy="no-referrer";
+          img.src=url;
+          preview.append(img);
+        }
+      };
       if(imageFirst)imageNode();
       if(isText&&message)textNode(message);
       if(!imageFirst)imageNode();
       if(isText&&!message&&!isImage)textNode('尚未輸入文字。');
-      if(isImage&&!imageUrl){const note=document.createElement('p');note.className='preview-note';note.textContent=imagePending?'圖片尚未完成上傳。':'尚未加入圖片。';preview.append(note);}
+      if(isImage&&(!previewUrls.length||imagePending)){const note=document.createElement('p');note.className='preview-note';note.textContent=imagePending?'有圖片尚未完成上傳。':'尚未加入圖片。';preview.append(note);}
       if(mode==='system_card'){const card=document.createElement('div');card.className='flex-card-preview';const cardImageUrl=safeImageUrl($('imageOriginalUrl').value);if(cardImageUrl){const img=document.createElement('img');img.alt='卡片圖片預覽';img.referrerPolicy='no-referrer';img.src=cardImageUrl;card.append(img);}const copy=document.createElement('div');copy.className='flex-card-copy';const title=document.createElement('div');title.className='flex-card-title';title.textContent=$('flexCardTitle').value.trim()||'卡片標題';copy.append(title);const body=$('flexCardBody').value.trim();if(body){const p=document.createElement('div');p.className='flex-card-body';p.textContent=body;copy.append(p);}card.append(copy);const label=$('flexCardButton').value.trim();if(label){const button=document.createElement('div');button.className='flex-card-button';button.textContent=label;card.append(button);}preview.append(card);$('previewMessageHint').textContent='此卡片會以一則 Flex 訊息呈現。';}
       if(mode==='system_template'){
         const selected=state.templates.find(template=>String(template.id)===String($("templateSelect").value));
@@ -581,12 +716,14 @@
       const mode=$("messageMode").value;
       if(imagePending||imageUploading)throw new Error('圖片尚未完成上傳，請先完成或移除。');
       if(mode==='official_text')return {mode,text:$("messageText").value.trim()};
-      if(mode==='official_image')return {mode,originalContentUrl:$("imageOriginalUrl").value.trim(),previewImageUrl:$("imagePreviewUrl").value.trim()};
-      if(mode==='official_composite'){
-        const text=$("messageText").value.trim(),originalContentUrl=$("imageOriginalUrl").value.trim(),previewImageUrl=$("imagePreviewUrl").value.trim();
-        if(!text&&!originalContentUrl&&!previewImageUrl)throw new Error('請輸入文字或加入圖片。');
-        if((originalContentUrl||previewImageUrl)&&(!safeImageUrl(originalContentUrl)||(previewImageUrl&&!safeImageUrl(previewImageUrl))))throw new Error('請提供有效的 HTTPS 原圖與預覽圖網址。');
-        return {mode,text,originalContentUrl,previewImageUrl:previewImageUrl||originalContentUrl,...($("messageOrder").value==='image_first'?{messageOrder:'image_first'}:{})};
+      if(isPushImageMode(mode)){
+        const images=collectPushImages(mode);
+        const imagePayload=images.length>1?{images}:(images[0]||{originalContentUrl:"",previewImageUrl:""});
+        if(mode==="official_image")return {mode,...imagePayload};
+        const text=$("messageText").value.trim();
+        if(!text&&!images.length)throw new Error("請輸入文字或加入圖片。");
+        const messageOrder=$("messageOrder").value;
+        return {mode,text,...imagePayload,...(messageOrder==="image_first"?{messageOrder}:{})};
       }
       if(mode==='system_card'){
         const title=$('flexCardTitle').value.trim(),body=$('flexCardBody').value.trim(),label=$('flexCardButton').value.trim(),link=$('flexCardUrl').value.trim(),original=$('imageOriginalUrl').value.trim(),preview=$('imagePreviewUrl').value.trim();
@@ -727,19 +864,36 @@
     }
     async function selectAiWork(item){
       if(busy()||imageUploading||imagePending)return;
+      const image=currentPushImage();
       imagePending=true;imageUploading=true;invalidateReview('正在建立推播圖片副本，完成後請重新預覽。');$('uploadStatus').textContent='正在建立推播圖片副本…';updateButtons();
       try{
         const response=await pushFetch(item.contentUrl,{credentials:'same-origin'});if(!response.ok)throw new Error('無法讀取 AI 作品。');const blob=await response.blob();
         const uploaded=await uploadPushImage(new File([blob],'ai-work',{type:blob.type}),item.id);
-        $('imageOriginalUrl').value=uploaded.original;$('imagePreviewUrl').value=uploaded.preview;$('pushImageFile').value='';imagePending=false;$('uploadStatus').textContent='已選用 AI 作品，請重新預覽受眾與內容。';status($('uploadStatus').textContent);
-      }catch(error){imagePending=false;$('uploadStatus').textContent=error.message||'選用 AI 作品失敗。';status($('uploadStatus').textContent);}
-      finally{imageUploading=false;renderMessagePreview();updateButtons();}
+        image.originalContentUrl=uploaded.original;
+        image.previewImageUrl=uploaded.preview;
+        image.name=item.title||"AI 作品";
+        loadImageEditor("已選用 AI 作品，請重新預覽受眾與內容。");
+        status($('uploadStatus').textContent);
+      }catch(error){$('uploadStatus').textContent=error.message||'選用 AI 作品失敗。';status($('uploadStatus').textContent);}
+      finally{imagePending=false;imageUploading=false;renderMessagePreview();updateButtons();}
     }
     $('aiWorksOpen').addEventListener('click',()=>{if(busy()||imageUploading)return;$('aiWorksPanel').hidden=false;aiWorksLoad();});
     $('aiWorksNext').addEventListener('click',()=>aiWorksLoad(true));
     $('aiWorksClose').addEventListener('click',()=>{$('aiWorksPanel').hidden=true;clearAiWorks();});
     function draftFilters(){return getFilters();}
-    function draftContent(){return {...Object.fromEntries(contentIds.filter(id=>id!=="campaignTitle").map(id=>[id,$(id).value])),deliveryMode:$("deliveryScheduled").checked?"scheduled":"immediate",scheduledAt:$("scheduledAt").value};}
+    function draftContent(){
+      const content=Object.fromEntries(contentIds.filter(id=>id!=="campaignTitle").map(id=>[id,$(id).value]));
+      const images=pushImages.filter((image,index)=>index===0||hasImageUrl(image));
+      if(images.length>1){
+        delete content.imageOriginalUrl;
+        delete content.imagePreviewUrl;
+        content.images=images.map(({originalContentUrl,previewImageUrl})=>({originalContentUrl,previewImageUrl}));
+      }else{
+        content.imageOriginalUrl=images[0].originalContentUrl;
+        content.imagePreviewUrl=images[0].previewImageUrl;
+      }
+      return {...content,deliveryMode:$("deliveryScheduled").checked?"scheduled":"immediate",scheduledAt:$("scheduledAt").value};
+    }
     async function withDraftLock(work){
       if(busy()||imageUploading||imagePending||state.phase==="previewing"){toast("請先完成或取消圖片上傳及目前操作。");return;}
       draftBusy=true;updateButtons();
@@ -778,7 +932,13 @@
       $("campaignTitle").value=draft.title||"";for(const id of contentIds)if(id!=="campaignTitle")$(id).value=Object.hasOwn(c,id)?c[id]:(id==="messageMode"?"official_text":id==="messageOrder"?"text_first":"");$("deliveryScheduled").checked=c.deliveryMode==="scheduled";$("deliveryImmediate").checked=!$("deliveryScheduled").checked;$("scheduledAt").value=c.scheduledAt||"";
       $("keyword").value=f.keyword||"";$("tagMode").value=f.tagMode||"any";$("bindStatus").value=f.bindStatus||"";state.selectedFactories=Array.isArray(f.factories)?[...f.factories]:(f.factory?[f.factory]:[]);renderFactories();renderOrganizationOptions();$("businessUnit").value=f.businessUnit||"";renderOrganizationOptions();$("department").value=f.department||"";$("maxRecipients").value=String(f.maxRecipients??200);
       const tags=new Set(f.tags||[]);document.querySelectorAll("#tagList input").forEach(input=>{input.checked=tags.has(input.value);});document.querySelectorAll("#memberTypeChips button").forEach(button=>button.classList.toggle("active",button.dataset.value===(f.memberType||"")));
-      $("pushImageFile").value="";imagePending=false;flexImageOpen=false;$("uploadStatus").textContent=$("imageOriginalUrl").value?"已載入草稿圖片。":"尚未上傳圖片。";
+      pushImages=c.images?.length
+        ? c.images.map(image=>newPushImage(image.originalContentUrl||"",image.previewImageUrl||""))
+        : [newPushImage(c.imageOriginalUrl||"",c.imagePreviewUrl||"")];
+      selectedPushImage=0;
+      imagePending=false;
+      flexImageOpen=false;
+      loadImageEditor(hasImageUrl(pushImages[0])?"已載入草稿圖片。":"尚未上傳圖片。");
       state.selected=new Set(draft.selectedLineUserIds);renderMessagePreview();renderAudience();const originalCount=state.selected.size;currentDraft={id:draft.id,revision:draft.revision};
       await refreshAudience();if(!state.audienceReady)throw new Error("草稿已載入，但受眾未能重新確認；請重新套用篩選。");
       const removed=originalCount-state.selected.size;status(`草稿已載入，${removed?`有 ${removed} 位不再符合條件，已移除；`:""}請確認 ${state.selected.size} 位受眾並重新預覽。`);
@@ -850,16 +1010,72 @@
     $("draftListBtn").addEventListener("click",()=>withDraftLock(()=>refreshDraftList($("draftSelect").value)));
     $("draftLoadBtn").addEventListener("click",()=>withDraftLock(loadDraft));
     $("draftDeleteBtn").addEventListener("click",()=>withDraftLock(deleteDraft));
-    $("pushImageFile").addEventListener('change',()=>{imagePending=!!$("pushImageFile").files.length;invalidateReview(imagePending?'已選取圖片，請完成上傳或移除後再預覽。':'條件或內容已變更，請重新預覽後再送出。');$("uploadStatus").textContent=imagePending?'圖片尚未上傳。':($("imageOriginalUrl").value?'已使用目前圖片。':'尚未上傳圖片。');renderMessagePreview();});
-    $("uploadImageBtn").addEventListener('click',async()=>{
-      const file=$("pushImageFile").files[0];if(!file||busy()||imageUploading)return;
-      imagePending=true;imageUploading=true;invalidateReview('正在壓縮並上傳圖片，完成後請重新預覽。');$("uploadStatus").textContent='正在壓縮並上傳圖片…';updateButtons();
-      try {const uploaded=await uploadPushImage(file);$("imageOriginalUrl").value=uploaded.original;$("imagePreviewUrl").value=uploaded.preview;$("pushImageFile").value='';imagePending=false;$("uploadStatus").textContent='圖片已上傳，可在內容預覽查看。';status('圖片已上傳，請重新預覽受眾與內容。');}
-      catch(error){imagePending=true;$("uploadStatus").textContent=error.message||'圖片上傳失敗，請重試。';status($("uploadStatus").textContent);}
-      finally {imageUploading=false;renderMessagePreview();updateButtons();}
+    $("addPushImage").addEventListener('click',()=>{
+      if(busy()||imageUploading||pushImages.length>=pushImageCapacity())return;
+      pushImages.push(newPushImage());
+      selectedPushImage=pushImages.length-1;
+      loadImageEditor();
+      imagesChanged();
+      $("pushImageFile").focus();
     });
-    $("cancelImageBtn").addEventListener('click',()=>{if(imageUploading||busy()||!imagePending)return;$("pushImageFile").value='';imagePending=false;$("uploadStatus").textContent=$("imageOriginalUrl").value?'已取消待上傳，保留原圖片。':'已取消待上傳。';invalidateReview();renderMessagePreview();});
-    $("removeImageBtn").addEventListener('click',()=>{if(imageUploading||busy())return;$("pushImageFile").value='';$("imageOriginalUrl").value='';$("imagePreviewUrl").value='';imagePending=false;$("uploadStatus").textContent='已移除圖片。';invalidateReview();renderMessagePreview();});
+    $("pushImageFile").addEventListener('change',()=>{
+      const files=Array.from($("pushImageFile").files);
+      if(isPushImageMode()&&files.length>1&&pushImages.length+files.length-1>pushImageCapacity()){
+        const message="目前最多可加入 "+pushImageCapacity()+" 張圖片，請減少本次選取的檔案。";
+        loadImageEditor(message);
+        invalidateReview(message);
+        return;
+      }
+      const image=currentPushImage();
+      image.file=files[0]||null;
+      if(isPushImageMode()){
+        for(const file of files.slice(1)){
+          const extra=newPushImage();
+          extra.file=file;
+          pushImages.push(extra);
+        }
+      }
+      $("uploadStatus").textContent=image.file?"圖片尚未上傳。":hasImageUrl(image)?"已使用目前圖片。":"尚未上傳圖片。";
+      imagesChanged(image.file?"已選取圖片，請完成上傳或移除後再預覽。":undefined);
+    });
+    $("uploadImageBtn").addEventListener('click',async()=>{
+      const pending=pushImages.filter(image=>image.file);if(!pending.length||imageUploading||busy())return;
+      imagePending=true;imageUploading=true;invalidateReview('正在壓縮並上傳圖片，完成後請重新預覽。');$("uploadStatus").textContent='正在壓縮並上傳圖片…';updateButtons();
+      try{
+        for(const image of pending){
+          const uploaded=await uploadPushImage(image.file);
+          image.originalContentUrl=uploaded.original;
+          image.previewImageUrl=uploaded.preview;
+          image.name=image.file.name;
+          image.file=null;
+        }
+        loadImageEditor("圖片已上傳，可在內容預覽查看。");
+        status("圖片已上傳，請重新預覽受眾與內容。");
+      }catch(error){
+        loadImageEditor(error.message||"圖片上傳失敗，請重試。");
+        status($("uploadStatus").textContent);
+      }finally{
+        imagePending=pushImages.some(image=>image.file);
+        imageUploading=false;
+        renderMessagePreview();
+        updateButtons();
+      }
+    });
+    $("cancelImageBtn").addEventListener('click',()=>{
+      if(imageUploading||busy()||!imagePending)return;
+      discardPendingImages();
+      loadImageEditor(hasImageUrl(currentPushImage())?"已取消待上傳，保留原圖片。":"已取消待上傳。");
+      imagesChanged();
+    });
+    $("removeImageBtn").addEventListener('click',()=>{
+      if(imageUploading||busy())return;
+      if(isPushImageMode())removePushImage(selectedPushImage);
+      else{
+        pushImages[0]=newPushImage();
+        loadImageEditor("已移除圖片。");
+        imagesChanged();
+      }
+    });
     let usageBusy=false,usageLastRequest=0,usageLoaded=false,usageCooldownTimer;
     const usageCooldownMs=120000,usageCooldownKey='sakura_line_usage_last_request_v1';
     function lastUsageRequest(){let shared=0;try{shared=Number(localStorage.getItem(usageCooldownKey))||0}catch(_){}return Math.max(usageLastRequest,shared<=Date.now()?shared:0)}
@@ -902,14 +1118,32 @@
     $("contentDrawerOpen").addEventListener('click',()=>{if(!$("contentDrawer").open){$("drawerStatus").textContent='';$("contentDrawer").showModal();}});
     $("contentDrawerClose").addEventListener('click',()=>$("contentDrawer").close());
     $("contentDrawerDismiss").addEventListener('click',()=>$("contentDrawer").close());
-    $("dismissImageChoice").addEventListener('click',()=>{if(imageUploading||busy())return;$("pushImageFile").value='';imagePending=false;if($("messageMode").value==='system_card')flexImageOpen=false;else $("messageMode").value='official_text';$("uploadStatus").textContent=$("imageOriginalUrl").value?'已關閉圖片選擇，保留原圖片。':'已關閉圖片選擇。';invalidateReview();renderMessagePreview();});
+    $("dismissImageChoice").addEventListener('click',()=>{
+      if(imageUploading||busy())return;
+      discardPendingImages();
+      const kept=hasImageUrl(currentPushImage());
+      if($("messageMode").value==='system_card')flexImageOpen=false;
+      else $("messageMode").value='official_text';
+      loadImageEditor(kept?"已關閉圖片選擇，保留原圖片。":"已關閉圖片選擇。");
+      imagesChanged();
+    });
     $("flexCardImageOpen").addEventListener('click',()=>{if(imageUploading||busy())return;flexImageOpen=true;renderMessagePreview();});
-    $("addImageMode").addEventListener('click',()=>{$("messageMode").value='official_composite';invalidateReview();renderMessagePreview();});
-    document.querySelectorAll('.mode-tool').forEach(button=>button.addEventListener('click',()=>{if(busy()||imageUploading||$("messageMode").value===button.dataset.messageMode)return;$("messageMode").value=button.dataset.messageMode;invalidateReview();renderMessagePreview();}));
+    $("addImageMode").addEventListener('click',()=>{$("messageMode").value='official_composite';loadImageEditor();invalidateReview();renderMessagePreview();});
+    document.querySelectorAll('.mode-tool').forEach(button=>button.addEventListener('click',()=>{if(busy()||imageUploading||imagePending||$("messageMode").value===button.dataset.messageMode)return;$("messageMode").value=button.dataset.messageMode;loadImageEditor();invalidateReview();renderMessagePreview();}));
     for(const id of filterIds)$(id).addEventListener("input",()=>filtersChanged(id));
     $("factoryClear").addEventListener("click",()=>{if(!state.selectedFactories.length)return;state.selectedFactories=[];renderFactories();filtersChanged('factory');});
     $("factorySummary").addEventListener("click",event=>{if($("factorySelector").getAttribute('aria-disabled')==='true')event.preventDefault();});
-    for(const id of contentIds)$(id).addEventListener("input",()=>{invalidateReview();renderMessagePreview();});
+    for(const id of contentIds)$(id).addEventListener("input",()=>{
+      if(id==="messageMode")loadImageEditor();
+      if(id==="imageOriginalUrl"||id==="imagePreviewUrl"){
+        const image=currentPushImage();
+        image.originalContentUrl=$("imageOriginalUrl").value;
+        image.previewImageUrl=$("imagePreviewUrl").value;
+        image.name="";
+      }
+      invalidateReview();
+      renderMessagePreview();
+    });
     document.querySelectorAll("#memberTypeChips button").forEach(button=>button.addEventListener("click",()=>{document.querySelectorAll("#memberTypeChips button").forEach(item=>item.classList.remove("active"));button.classList.add("active");filtersChanged("memberType");}));
     $("selectAllBtn").addEventListener("click",()=>{if(!state.audienceReady)return;state.selected=new Set(state.rows.map(user=>user.line_user_id));invalidateReview();renderAudience();});
     $("clearSelectionBtn").addEventListener("click",()=>{state.selected.clear();invalidateReview();renderAudience();});

@@ -86,15 +86,30 @@ test('schedule reservation and deadline use genuine isolated workerd/D1 transact
     assert.deepEqual((await again.json()).wire,[]);
    }
   });
-  await t.test('image-first snapshot reaches isolated immediate and scheduled transport unchanged',async()=>{
-   const text={type:'text',text:'合成內容'},image={type:'image',originalContentUrl:'https://example.test/a.jpg',previewImageUrl:'https://example.test/a.jpg'},message={mode:'official_composite',text:text.text,originalContentUrl:image.originalContentUrl,messageOrder:'image_first'};
+  await t.test('image-first three-page snapshot reaches isolated immediate and scheduled LINE requests unchanged',async()=>{
+   const text={type:'text',text:'合成內容'};
+   const images=['a','b','c'].map(page=>({originalContentUrl:`https://example.test/${page}.jpg`,previewImageUrl:`https://example.test/${page}-thumb.jpg`}));
+   const expected=[...images.map(image=>({type:'image',...image})),text];
+   const message={mode:'official_composite',text:text.text,images,messageOrder:'image_first'};
    for(const scheduled of [false,true]){
-    const clock=Date.now(),due=(Math.floor(clock/60000)+2)*60000,headers={'x-test-clock':String(clock)};
+    const clock=Date.now(),due=(Math.floor(clock/60000)+2)*60000,headers={'x-test-clock':String(clock),'x-test-wire':'1'};
     const pRes=await call({action:'preview',title:'合成順序',filters:{selectedLineUserIds:[uid],maxRecipients:100},message,...(scheduled?{delivery_mode:'scheduled',scheduled_at:due}:{})},headers);
     assert.equal(pRes.status,200,await pRes.clone().text());const p=(await pRes.json()).data;
-    assert.deepEqual(JSON.parse((await db.prepare('SELECT message_json FROM welfare_push_previews WHERE id=?').bind(p.preview_id).first()).message_json),[image,text]);
-    if(scheduled){const reservation=await schedule(p,due,headers);assert.equal(reservation.status,200,await reservation.clone().text());const run=await call({action:'cron'},{'x-test-clock':String(due)});assert.equal(run.status,200,await run.clone().text());const result=await run.json();assert.deepEqual(result.captured.find(x=>x.uid===uid).messages,[image,text]);}
-    else {const sent=await call({action:'send',preview_id:p.preview_id,preview_revision:p.preview_revision,request_id:p.request_id,confirmed:true},headers);assert.equal(sent.status,200,await sent.clone().text());assert.deepEqual((await sent.json()).captured[0].messages,[image,text]);}
+    assert.deepEqual(JSON.parse((await db.prepare('SELECT message_json FROM welfare_push_previews WHERE id=?').bind(p.preview_id).first()).message_json),expected);
+    if(scheduled) {
+      const reservation=await schedule(p,due,headers);
+      assert.equal(reservation.status,200,await reservation.clone().text());
+      assert.deepEqual((await reservation.json()).wire,[]);
+    }
+    const response=scheduled
+      ? await call({action:'cron'},{...headers,'x-test-clock':String(due)})
+      : await call({action:'send',preview_id:p.preview_id,preview_revision:p.preview_revision,request_id:p.request_id,confirmed:true},headers);
+    assert.equal(response.status,200,await response.clone().text());
+    const {wire}=await response.json();
+    assert.equal(wire.length,1);
+    assert.equal(wire[0].body.to,uid);
+    assert.deepEqual(wire[0].body.messages,expected);
+    assert.deepEqual(JSON.parse((await db.prepare('SELECT message_json FROM welfare_push_campaigns WHERE id=?').bind(p.preview_id).first()).message_json),expected);
    }
   });
   await t.test('actual D1 UTC clock includes millisecond fraction',async()=>{const before=Date.now(),row=await db.prepare("SELECT CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER) AS ms").first(),after=Date.now();assert.ok(row.ms>=before-1500 && row.ms<=after+1500,JSON.stringify({before,sql:row.ms,after}));});
