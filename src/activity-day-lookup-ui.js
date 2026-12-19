@@ -14,9 +14,12 @@ label,button{font-weight:650}input{width:100%;margin:6px 0 12px;font-size:18px}f
 button[type=submit]{background:#ae153e;color:white;border:0;flex:1}button:disabled{opacity:.55}
 article{padding:14px 0;border-top:1px solid #e1e7ef}strong{font-size:21px;color:#9a4600}strong.yes{color:#03774f}
 #result{margin-top:18px}#result:empty{display:none}
+#summary{margin-bottom:22px}table{width:100%;border-collapse:collapse;margin:10px 0}th,td{text-align:center;padding:8px;border-bottom:1px solid #dce3ee}td{font-size:20px;font-weight:650}small{color:#536783}
 </style></head><body><main><header>櫻Joy聖誕夜<button id="close">返回／關閉</button></header>
 <section><h1>活動出席查詢</h1><p>12 月 19 日 18:00 截止（台北時間）</p>
-${open ? `<form hidden><label for="keyword">姓名或工號</label><input id="keyword" placeholder="請輸入完整姓名或工號" autocomplete="off" maxlength="100" enterkeyhint="search" required>
+${open ? `<div id="summary" hidden><header>出席人數<button id="refresh" type="button">更新人數</button></header>
+<small>含本人及家屬，依報名員工國籍歸類。</small><table><thead><tr><th>國籍別</th><th>應到</th><th>實到</th></tr></thead><tbody></tbody></table><small id="summary-note" role="status"></small></div>
+<form hidden><label for="keyword">姓名或工號</label><input id="keyword" placeholder="請輸入完整姓名或工號" autocomplete="off" maxlength="100" enterkeyhint="search" required>
 <div><button type="submit">查詢</button><button type="reset">清除</button></div></form>` : ''}
 <div id="result" role="status" aria-live="polite">${open ? '正在確認 LINE 身分…' : '活動出席查詢已結束。'}</div></section></main>
 <script>
@@ -29,7 +32,30 @@ ${open ? `<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script
 <script>
 const form=document.querySelector('form'), input=document.getElementById('keyword'), result=document.getElementById('result'), submit=form.querySelector('[type=submit]');
 let closed=false, seq=0;
-function expire(){closed=true;seq++;form.hidden=true;input.value='';result.textContent='活動出席查詢已結束。';}
+const summary=document.getElementById('summary'), refresh=document.getElementById('refresh'), note=document.getElementById('summary-note'), rows=summary.querySelector('tbody');
+function expire(){closed=true;seq++;summary.hidden=true;rows.replaceChildren();form.hidden=true;input.value='';result.textContent='活動出席查詢已結束。';}
+async function loadTotals(){
+  if(closed||refresh.disabled)return;
+  refresh.disabled=true;note.textContent='正在更新…';
+  try{
+    const res=await fetch('/api${lookupPath}',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Line-Id-Token':liff.getIDToken()||''},body:JSON.stringify({action:'summary'})});
+    if(closed||res.status===410||performance.now()>=deadline)return expire();
+    if(!res.ok)throw Error();
+    const totals=await res.json();
+    if(closed)return;
+    rows.replaceChildren();
+    for(const [key,label] of [['domestic','本國'],['foreign','外籍'],['unknown','國籍待確認']]){
+      const group=totals[key];
+      if(key==='unknown'&&!group.expected&&!group.arrived)continue;
+      const tr=rows.insertRow();
+      for(const value of [label,group.expected,group.arrived])tr.insertCell().textContent=value;
+    }
+    const time=new Date().toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
+    note.textContent='更新時間 '+time+(totals.missingExpected||totals.missingArrived?'。部分紀錄缺少人數，尚待核對（報名 '+totals.missingExpected+' 筆、簽到 '+totals.missingArrived+' 筆）。':'');
+  }catch{rows.replaceChildren();note.textContent='人數載入失敗，請按「更新人數」重試。';}
+  finally{refresh.disabled=false;}
+}
+refresh.onclick=loadTotals;
 const deadline=performance.now()+${cutoff-now};
 setTimeout(expire,Math.max(0,deadline-performance.now()));
 function clearResult(){seq++;submit.disabled=false;if(!closed) result.replaceChildren();}
@@ -67,7 +93,7 @@ form.onsubmit=async e=>{
     await liff.init({liffId:${JSON.stringify(liffId)}});
     if(closed)return;
     if(!liff.isLoggedIn()||!liff.getIDToken())throw Error();
-    form.hidden=false;result.replaceChildren();
+    form.hidden=false;summary.hidden=false;result.replaceChildren();loadTotals();
   }catch{if(!closed)result.textContent='請回 LINE 聊天室輸入 ss，重新開啟查詢。';}
 })();
 </script>` : ''}</body></html>`,{status:open?200:410,headers:{'Content-Type':'text/html;charset=UTF-8','Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'}});

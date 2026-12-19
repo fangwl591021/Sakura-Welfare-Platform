@@ -1,4 +1,4 @@
-import { readExactAttendanceStatus } from './activity-roster-identity.js';
+import { readExactAttendanceStatus, readActivityPartyTotals } from './activity-roster-identity.js';
 
 export const lookupPath = '/activity-attendance-lookup';
 const eventId = '38693bdb-8a14-44f3-b48a-2a2ae295df11';
@@ -46,8 +46,9 @@ export async function queryAttendance(request, env, verifyLine, clock = Date.now
   const token = request.headers.get('X-Line-Id-Token');
   if (!token || token.length > 8192) return send({ message: '請從 LINE 重新開啟查詢。' }, 401);
   const body = await request.json().catch(() => null);
+  const summary = body?.action === 'summary';
   const keyword = typeof body?.keyword === 'string' ? body.keyword.trim() : '';
-  if (keyword.length < 2 || keyword.length > 100 || /[\u0000-\u001f]/.test(keyword))
+  if (!summary && (keyword.length < 2 || keyword.length > 100 || /[\u0000-\u001f]/.test(keyword)))
     return send({ message: '請輸入完整姓名或工號，至少 2 個字。' }, 400);
   try {
     const user = await verifyLine(env, token);
@@ -56,7 +57,7 @@ export async function queryAttendance(request, env, verifyLine, clock = Date.now
     if (limited(user.lineUserId, clock())) return send({ message: '查詢次數過多，請稍後再試。' }, 429);
     const event = await env.DB.prepare("SELECT id FROM welfare_activity_events WHERE id=? AND status='active' AND substr(start_at,1,10)='2026-12-19'").bind(eventId).first();
     if (!event) return send({ message: '目前未開放查詢。' }, 404);
-    const result = await readExactAttendanceStatus(env.DB, event.id, keyword);
+    const result = summary ? await readActivityPartyTotals(env.DB, event.id) : await readExactAttendanceStatus(env.DB, event.id, keyword);
     return lookupOpen(clock()) ? send(result) : expired();
   } catch {
     return send({ message: '暫時無法查詢，請稍後再試。' }, 503);

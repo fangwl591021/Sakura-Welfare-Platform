@@ -22,12 +22,16 @@ function setup(t){
   db.prepare("INSERT INTO welfare_activity_events(id,title,start_at,status) VALUES(?,'測試','2026-12-19 15:30:00','active')").run(event);
   const insert=(id,name,no,eventId=event)=>db.prepare(`INSERT INTO welfare_activity_registrations
     (id,event_id,line_user_id,display_name,form_revision,schema_json,answers_json,created_at) VALUES(?,?,?,'非姓名暱稱',1,?,?,'2026-12-17')`)
-    .run(id,eventId,id,JSON.stringify(familyForm),JSON.stringify({name,employee_no:no,phone:'private'}));
+    .run(id,eventId,id,JSON.stringify(familyForm),JSON.stringify({name,employee_no:no,phone:'private',total:4}));
   insert('a','測試甲','00123');insert('b','測試乙','00124');insert('c','測試乙','00125');
   insert('d','舊姓名','54321');insert('other','其他活動','00126','event-1');
   db.prepare("INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,checked_at) VALUES('1',?,'a','2026-12-19 12:00:00')").run(event);
   db.exec(`INSERT INTO welfare_members VALUES('d','foreign_employee','active','bound','00900');
     INSERT INTO employee_roster(employee_no,employee_name,native_name) VALUES('00900','測試丙','TEST NATIVE');
+    UPDATE employee_roster SET identity_type='印尼' WHERE employee_no='00900';
+    INSERT INTO welfare_members VALUES('a','employee','active','bound','00123');
+    INSERT INTO employee_roster(employee_no,employee_name,identity_type) VALUES('00123','測試甲','台灣');
+    UPDATE welfare_activity_checkins SET raw_payload='{"attendance_count":3}' WHERE id='1';
     PRAGMA query_only=ON;`);
   return f;
 }
@@ -93,6 +97,11 @@ test('Worker LIFF landing and mobile status flow, Enter, clear, name ambiguity, 
   await page.clock.install();
   await page.goto(origin+lookupPath);
   const field=page.getByLabel('姓名或工號');
+  await page.getByText('更新時間',{exact:false}).waitFor();
+  const summaryRows=page.locator('#summary tbody tr');
+  assert.deepEqual(await summaryRows.allTextContents(),['本國43','外籍40','國籍待確認80']);
+  await page.getByRole('button',{name:'更新人數'}).click();
+  await page.getByText('更新時間',{exact:false}).waitFor();
   await field.fill('測試甲');await field.press('Enter');
   await page.getByText('已完成簽到').waitFor();
   await page.getByText('清除').click();assert.equal(await field.inputValue(),'');
