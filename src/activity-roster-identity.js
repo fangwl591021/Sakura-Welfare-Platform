@@ -46,7 +46,13 @@ export async function readActivityPartyTotals(db, eventId) {
     FROM welfare_activity_registrations r ${withRoster ? 'LEFT JOIN (' + verified + ') verified ON verified.line_user_id=r.line_user_id' : ''}
     LEFT JOIN welfare_activity_checkins c ON c.event_id=r.event_id AND c.line_user_id=r.line_user_id
     WHERE r.event_id=?`).bind(...(withRoster ? [eventId,eventId] : [eventId])).all();
-  const { results } = await withRosterSchema(() => read(true), () => read(false));
+  let result;
+  try { result = await read(true); }
+  catch (error) {
+    if (!/no such table:\s*(?:main\.)?(?:welfare_members|employee_roster)\b/i.test(String(error?.message || ''))) throw error;
+    result = await read(false);
+  }
+  const { results } = result;
   const group = () => ({ expected: 0, arrived: 0 });
   const totals = { domestic: group(), foreign: group(), unknown: group(), total: group(), registrations: results.length, checkedIn: 0, missingExpected: 0, missingArrived: 0 };
   for (const row of results) {
@@ -90,7 +96,7 @@ function historicalColumn(field) {
   return ['text', 'textarea'].includes(field?.type) && typeof field.label === 'string' && field.label.trim() === '姓名' ? 'plain_name' : null;
 }
 
-function recordedIdentity(row) {
+export function recordedIdentity(row) {
   const schema = JSON.parse(row.schema_json), answers = JSON.parse(row.answers_json);
   const fields = Array.isArray(schema?.fields) ? schema.fields : [];
   const read = column => {

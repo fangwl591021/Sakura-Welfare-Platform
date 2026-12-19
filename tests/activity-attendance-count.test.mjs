@@ -7,6 +7,33 @@ let identity={lineUserId:QR_USER};const submit=vm.runInNewContext('('+source.sli
 const req=(body={})=>new Request('https://activity.test/api/activity-checkin',{method:'POST',body:JSON.stringify({event_id:'event-1',token:'original-qr',id_token:'synthetic',...body})});
 function setRegistration(f,schema,answers){f.sqlite.prepare('UPDATE welfare_activity_registrations SET schema_json=?,answers_json=?').run(JSON.stringify(schema),JSON.stringify(answers));}
 const schema={fields:[{id:'party',label:'人數',type:'text'}],rules:[]};
+test('unbound registration needs exact original identity and staff card confirmation; no changes to employee binding',async()=>{
+  const f=await qrFixture();
+  try {
+    enableMigration(f);
+    for(const name of ['0035_employee_roster.sql','0059_employee_roster_native_name.sql'])
+      f.sqlite.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+    f.sqlite.exec("DELETE FROM welfare_members");
+    f.sqlite.exec("INSERT INTO employee_roster(employee_no,employee_name) VALUES('00123','測試員工')");
+    const fields={fields:[...schema.fields,{id:'name',label:'姓名',type:'text'},{id:'no',label:'工號',type:'text'}]};
+    const register=name=>setRegistration(f,fields,{party:'4',name,no:'00123'});
+    const manual=(attrs={})=>f.call(new Request('https://activity.test/admin-api/activity-form',{method:'POST',
+      headers:{Authorization:'Bearer test-admin','Content-Type':'application/json'},body:JSON.stringify({action:'manual_checkin',confirmed:true,event_id:'event-1',registration_id:'qr-registration',attendance_count:3,...attrs})})).then(r=>r.json());
+    const card={employee_card_checked:true,card_employee_name:'測試員工',card_employee_no:'00123'};
+    register('其他姓名');assert.equal((await manual(card)).code,'denied');
+    register('測試員工');
+    assert.equal((await submit(req({action:'confirm',attendance_count:3}),f.env.DB,{})).code,'denied');
+    assert.equal((await manual()).code,'employee_card_required');
+    assert.equal((await manual({...card,card_employee_no:'123'})).success,false);
+    assert.equal(f.count(),0);
+    assert.equal((await manual(card)).code,'checked_in');
+    assert.equal((await manual(card)).code,'already_checked_in');
+    assert.equal(f.count(),1);
+    const audit=JSON.parse(f.sqlite.prepare('SELECT raw_payload FROM welfare_activity_checkins').get().raw_payload);
+    assert.equal(audit.actor,'admin:test-admin');assert.equal(audit.card_verified_employee_no,'00123');
+    assert.equal(f.sqlite.prepare('SELECT count(*) n FROM welfare_members').get().n,0);
+  }finally{f.sqlite.close();}
+});
 test('manual attendance verifies event, staff, count and confirmation; QR and manual share one audited record', async () => {
   const f = await qrFixture();
   try {

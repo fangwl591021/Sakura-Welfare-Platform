@@ -143,7 +143,10 @@ test('roster searches names and employee numbers without changing activity total
         }
         if (url.pathname === '/admin-api/activity-form') {
           if (request.method() === 'POST') {
-            assert.deepEqual(request.postDataJSON(), {action:'manual_checkin',event_id:event.id,registration_id:'two',attendance_count:3,confirmed:true});
+            const payload=request.postDataJSON();
+            if(width===390 && !payload.employee_card_checked)return route.fulfill({status:409,json:{success:false,code:'employee_card_required',message:'請現場核對員工證的姓名與工號，再確認簽到。'}});
+            assert.deepEqual(payload, {action:'manual_checkin',event_id:event.id,registration_id:'two',attendance_count:3,confirmed:true,
+              ...(width===390?{employee_card_checked:true,card_employee_name:'測試小華',card_employee_no:'000456'}:{})});
             Object.assign(rows.at(-1), {checked_in:true, attendance_count:3, checked_at:'2026-12-19T10:00:00Z'});
             return route.fulfill({json:{success:true,message:'簽到成功'}});
           }
@@ -224,6 +227,12 @@ test('roster searches names and employee numbers without changing activity total
         await manual.click();
         await panel.getByRole('spinbutton').fill('3');
         await panel.getByRole('button',{name:'確認簽到'}).click();
+        if(width===390){
+          const approve=panel.getByRole('button',{name:'名冊人工核准簽到'});
+          await approve.waitFor();assert.ok(await approve.isDisabled());
+          await panel.getByRole('checkbox',{name:/核對員工證/}).check();
+          await approve.click();
+        }
         await results.locator('[data-attendance="checked-in"]').filter({hasText:'實到人數：3 人'}).waitFor();
         assert.equal(await manual.count(), 0);
         assert.equal(await input.inputValue(), '000456');

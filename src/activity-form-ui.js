@@ -447,7 +447,10 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     const result = await response.json();
     if (!result.success) {
       const message = result.message || "操作失敗。";
-      throw [401, 403].includes(response.status) ? authRequired(message) : new Error(message);
+      const error = [401, 403].includes(response.status) ? authRequired(message) : new Error(message);
+      error.httpStatus = response.status;
+      error.code = result.code;
+      throw error;
     }
     return result;
   }
@@ -620,9 +623,11 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
             const confirm = node("button", "確認簽到", { type: "button", class: "btn" });
             const back = node("button", "返回名單", { type: "button", class: "btn" });
             const status = node("p", "", { role: "status" });
+            const cardLabel = node("label"), card = node("input", null, {type:"checkbox"});
+            cardLabel.append(card, document.createTextNode("我已現場核對員工證，姓名與工號均相符")); cardLabel.hidden = true;
             const buttons = node("div", null, { class: "af-registration-actions" });
             buttons.append(confirm, back);
-            panel.append(node("strong", name + (entry.employee_no ? "｜工號 " + entry.employee_no : "")), field, buttons, status);
+            panel.append(node("strong", name + (entry.employee_no ? "｜工號 " + entry.employee_no : "")), field, cardLabel, buttons, status);
             row.append(panel);
             manual.setAttribute("aria-expanded", "true"); manual.disabled = true; cancelOne.disabled = true;
             count.focus();
@@ -632,16 +637,21 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
             };
             confirm.onclick = async () => {
               if (confirm.disabled || seq !== rosterSequence || state.selected !== id || !count.reportValidity()) return;
-              confirm.disabled = back.disabled = count.disabled = true;
+              confirm.disabled = back.disabled = count.disabled = card.disabled = true;
               status.textContent = "正在確認簽到…";
               try {
-                const saved = await api({ action: "manual_checkin", event_id: id, registration_id: entry.id, attendance_count: count.valueAsNumber, confirmed: true });
+                const saved = await api({ action: "manual_checkin", event_id: id, registration_id: entry.id, attendance_count: count.valueAsNumber, confirmed: true,
+                  ...(card.checked ? {employee_card_checked:true,card_employee_name:name,card_employee_no:entry.employee_no} : {}) });
                 if (seq !== rosterSequence || state.selected !== id) return;
                 await Promise.all([loadRoster(id, page), refreshAttendance()]);
                 if (state.selected === id && rosterSequence === seq + 1 && !$af("af-roster-status").textContent) $af("af-roster-status").textContent = name + "：" + saved.message;
               } catch (error) {
-                status.textContent = error.message + " 若送出時連線中斷，請重整名單確認結果。";
-                confirm.disabled = back.disabled = count.disabled = false;
+                status.textContent = error.httpStatus && error.httpStatus < 500 ? error.message : "尚未確認簽到結果，請重整名單核對後再試。";
+                confirm.disabled = back.disabled = count.disabled = card.disabled = false;
+                if (error.code === "employee_card_required") {
+                  cardLabel.hidden=false; confirm.textContent="名冊人工核准簽到"; confirm.disabled=!card.checked;
+                  card.onchange=()=>{confirm.disabled=!card.checked;}; card.focus();
+                }
               }
             };
           };
@@ -1071,6 +1081,7 @@ const installActivityRegistration = String.raw`function installActivityRegistrat
 }`;
 
 const styles = `<style>
+.af-manual-panel label[hidden]{display:none}.af-manual-panel label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px}.af-manual-panel label:has(input[type=checkbox])[hidden]{display:none}.af-manual-panel input[type=checkbox]{min-height:20px;width:20px}
 .af-row-actions{display:grid;gap:6px}.af-row-actions button,.af-manual-panel button{min-height:44px}
 #af-roster-dialog .af-manual-open{background:#edf7f1;border-color:#80b49a;color:#13573c}
 .af-manual-panel{grid-column:1/-1;display:grid;gap:10px;background:#f2f8f5;padding:12px;border-radius:8px}.af-manual-panel label{display:grid;gap:4px}.af-manual-panel input{min-height:44px;width:100%;box-sizing:border-box}.af-manual-panel p:empty{display:none}

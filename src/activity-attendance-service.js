@@ -33,14 +33,17 @@ export function storedAttendanceCount(payload) {
   try {const n=JSON.parse(payload||'{}').attendance_count;return Number.isSafeInteger(n)&&n>=1&&n<=MAX_ACTIVITY_ATTENDANCE?n:null;} catch{return null;}
 }
 
-export async function readActivityAttendanceCandidate(db, eventId, userId, now = Date.now()) {
+export async function readActivityAttendanceCandidate(db, eventId, userId, now = Date.now(), checkRoster = null) {
   const event = await db.prepare("SELECT * FROM welfare_activity_events WHERE id = ?").bind(eventId).first();
   if (!event || event.status !== "active") return attendanceFailure("closed", "活動未啟用或已關閉。");
   const member = await db.prepare("SELECT member_type, status, bind_status FROM welfare_members WHERE line_user_id = ? LIMIT 1").bind(userId).first();
   const employeeNo = isRestrictedActivity(event.audience_scope) ? await readActivityEmployeeNo(db, userId) : null;
-  if (!canRegisterForActivity(event, member, employeeNo)) return attendanceFailure("denied", "目前身分不符合活動資格。");
+  const eligible = canRegisterForActivity(event, member, employeeNo);
+  if (!eligible && !checkRoster) return attendanceFailure("denied", "目前身分不符合活動資格。");
   const registration = await db.prepare("SELECT id, display_name, schema_json, answers_json FROM welfare_activity_registrations WHERE event_id = ? AND line_user_id = ?").bind(eventId, userId).first();
   if (!registration) return attendanceFailure("not_registered", "尚未報名此活動，不能核銷出席。");
+  const cardProof = eligible ? null : await checkRoster(db, event, registration, member, userId);
+  if (!eligible && !cardProof) return attendanceFailure("denied", "目前身分不符合活動資格。");
   const previous = await db.prepare("SELECT id, checked_at, raw_payload FROM welfare_activity_checkins WHERE event_id = ? AND line_user_id = ?").bind(eventId, userId).first();
   const start = activityKeywordTime(event.checkin_start_at), end = activityKeywordTime(event.checkin_end_at);
   if (!previous) {
@@ -48,20 +51,23 @@ export async function readActivityAttendanceCandidate(db, eventId, userId, now =
     if (now < start) return attendanceFailure("not_started", "簽到尚未開始。");
     if (now > end) return attendanceFailure("ended", "簽到已截止。");
   }
-  return { success: true, event, member, employeeNo, registration, previous, userId, start, end };
+  return { success: true, event, member, employeeNo, registration, previous, userId, start, end, cardProof };
 }
 
 // Actor and userId must come from the authenticated server adapter, never a claimed role.
-export async function commitActivityAttendance(db, candidate, { actor, source, qrToken = null, attendanceCount = null }) {
+export async function commitActivityAttendance(db, candidate, { actor, source, qrToken = null, attendanceCount = null, cardChecked = false }) {
   const { event, member, employeeNo, registration, previous, userId, start, end } = candidate;
+  if (candidate.cardProof && !(source === 'activity_admin_manual' && cardChecked && Number.isSafeInteger(attendanceCount)))
+    return attendanceFailure("employee_card_required","請現場核對員工證的姓名與工號，再確認簽到。");
   if (previous) return { success: true, code: "already_checked_in", message: "已完成簽到，不會重複核銷。", data: { checked_at: previous.checked_at, display_name: registration.display_name, ...(storedAttendanceCount(previous.raw_payload)!==null?{attendance_count:storedAttendanceCount(previous.raw_payload)}:{}) } };
   const id = crypto.randomUUID();
   const manual = source === 'activity_admin_manual';
   const checkOverflowSetting = (manual || source === 'activity_self_qr') && event.allow_attendance_over_registration === 1;
   const party = attendanceCount === null ? null : registeredPartyCount(registration, manual || checkOverflowSetting);
   const audit = JSON.stringify({ source, actor, registration_id: registration.id,
+    ...(candidate.cardProof ? {card_verified_employee_no:candidate.cardProof.no} : {}),
     ...(party ? { attendance_count: attendanceCount, registered_count: party.kind === 'count' ? party.count : null } : {}) });
-  const guard = activityEmployeeWriteGuard(event, userId, employeeNo);
+  const guard = candidate.cardProof || activityEmployeeWriteGuard(event, userId, employeeNo);
   const saved = await db.prepare(`INSERT INTO welfare_activity_checkins
     (id,event_id,line_user_id,display_name,picture_url,checkin_status,checked_at,raw_payload)
     SELECT ?,e.id,?,r.display_name,'','checked_in',datetime('now','+8 hours'),?

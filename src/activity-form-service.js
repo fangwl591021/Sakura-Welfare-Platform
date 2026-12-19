@@ -14,6 +14,7 @@ import { registrationEditState, updateOwnActivityRegistration } from "./activity
 import {editorRole,editorCanReadEvent} from './editor-access.js';
 import { readActivityRosterPrefill, applyActivityRosterPrefill } from './activity-roster-prefill.js';
 import { handleMyActivityRegistrations } from './activity-self-service.js';
+import { manualRosterProof } from './activity-manual-roster.js';
 import { readActivityAttendanceCandidate, commitActivityAttendance, registeredPartyCount, MAX_ACTIVITY_ATTENDANCE } from './activity-attendance-service.js';
 
 const latestFormSql = `SELECT * FROM welfare_activity_forms WHERE event_id = ? ORDER BY revision DESC LIMIT 1`;
@@ -127,9 +128,19 @@ async function adminRequest(request, env, deps) {
     if (body.confirmed !== true || typeof body.registration_id !== "string" || !body.registration_id || body.registration_id.length > 100) return invalid("請先核對報名資料並確認簽到。");
     const target = await db.prepare("SELECT line_user_id FROM welfare_activity_registrations WHERE event_id=? AND id=?").bind(eventId, body.registration_id).first();
     if (!target) return json({ success: false, message: "找不到此活動的報名紀錄，請重新整理名單。" }, 404);
-    const candidate = await readActivityAttendanceCandidate(db, eventId, target.line_user_id);
+    const candidate = await readActivityAttendanceCandidate(db, eventId, target.line_user_id, Date.now(), manualRosterProof);
+    if (candidate.code === "denied") {
+      const member = await db.prepare("SELECT member_type, status, bind_status FROM welfare_members WHERE line_user_id=?").bind(target.line_user_id).first();
+      const bound = member?.status === 'active' && member?.bind_status === 'bound';
+      return json({ success:false, code:candidate.code, message: bound
+        ? "已找到報名紀錄，但此帳號的身分或工號不符合活動的對象設定。請核對活動可見對象與員工名冊。"
+        : "此 LINE 帳號尚無有效員工綁定，報名資料也未通過員工名冊核對。請核對報名姓名、工號與綁定狀態。" }, 409);
+    }
     if (!candidate.success) return json(candidate, 409);
     if (candidate.registration.id !== body.registration_id) return invalid("報名資料已更新，請重新整理名單。");
+    if (candidate.cardProof && body.employee_card_checked === true &&
+      (candidate.cardProof.no !== body.card_employee_no || candidate.cardProof.name !== body.card_employee_name))
+      return invalid("畫面上的姓名或工號與報名名冊不一致，請重新整理名單。");
     const count = body.attendance_count;
     if (!candidate.previous) {
       const party = registeredPartyCount(candidate.registration, true);
@@ -138,7 +149,7 @@ async function adminRequest(request, env, deps) {
       const limit = allowOver ? MAX_ACTIVITY_ATTENDANCE : party.count ?? 1;
       if (!Number.isSafeInteger(count) || count < 1 || count > limit) return invalid("實到人數須為 1 至 " + limit + " 人。");
     }
-    const result = await commitActivityAttendance(db, candidate, { actor, source: "activity_admin_manual", attendanceCount: count });
+    const result = await commitActivityAttendance(db, candidate, { actor, source: "activity_admin_manual", attendanceCount: count, cardChecked:body.employee_card_checked===true });
     return json(result, result.success ? 200 : 409);
   }
   if (request.method === "POST" && ["cancel_registration", "cancel_all_registrations"].includes(body.action)) {
