@@ -19,7 +19,7 @@ article{padding:14px 0;border-top:1px solid #e1e7ef}strong{font-size:21px;color:
 <section><h1>活動出席查詢</h1><p>12 月 19 日 18:00 截止（台北時間）</p>
 ${open ? `<div id="summary" hidden><header>出席人數<button id="refresh" type="button">更新人數</button></header>
 <small>含本人及家屬，依報名員工國籍歸類。</small><table><thead><tr><th>國籍別</th><th>應到</th><th>實到</th></tr></thead><tbody></tbody></table><small id="summary-note" role="status"></small></div>
-<form hidden><label for="keyword">姓名或工號</label><input id="keyword" placeholder="請輸入完整姓名或工號" autocomplete="off" maxlength="100" enterkeyhint="search" required>
+<form hidden><label for="keyword">姓名或工號</label><input id="keyword" placeholder="部分中文姓名、外籍本名或完整工號" autocomplete="off" maxlength="100" enterkeyhint="search" required>
 <div><button type="submit">查詢</button><button type="reset">清除</button></div></form>` : ''}
 <div id="result" role="status" aria-live="polite">${open ? '正在確認 LINE 身分…' : '活動出席查詢已結束。'}</div></section></main>
 <script>
@@ -71,7 +71,7 @@ form.onsubmit=async e=>{
   e.preventDefault();
   if(closed||performance.now()>=deadline)return expire();
   const keyword=input.value.trim();
-  if(keyword.length<2){result.textContent='請輸入完整姓名或工號，至少 2 個字。';return;}
+  if(!keyword){result.textContent='請輸入部分姓名或完整工號。';return;}
   const current=++seq;
   submit.disabled=true;result.textContent='查詢中…';
   try{
@@ -80,11 +80,11 @@ form.onsubmit=async e=>{
     if(current!==seq)return;
     if(res.status===410||performance.now()>=deadline)return expire();
     if(!res.ok){result.textContent=data.message||'暫時無法查詢，請稍後再試。';return;}
-    if(data.ambiguous){result.textContent='有同名或多筆符合的資料，請改用完整工號查詢。';return;}
+    if(data.ambiguous){result.textContent='有多位符合，請多輸入幾個字或改用完整工號查詢。';return;}
     result.replaceChildren();
     statusRow('報名狀態',data.registered?'已報名':'查無報名紀錄',data.registered);
     statusRow('簽到狀態',data.checkedIn?'已完成簽到':data.registered?'尚未簽到':'查無簽到紀錄',data.checkedIn);
-    if(!data.registered)result.append('請核對完整姓名或工號，仍查不到請洽服務台。');
+    if(!data.registered)result.append('請核對姓名用字或完整工號，仍查不到請洽服務台。');
   }catch{if(current===seq)result.textContent='查詢失敗，請稍後再試。';}
   finally{if(current===seq)submit.disabled=false;}
 };

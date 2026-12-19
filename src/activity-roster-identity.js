@@ -151,17 +151,20 @@ function searchSql(includeNativeName, includeRoster, statusOnly = false) {
       FROM scoped r LEFT JOIN verified v ON v.line_user_id=r.line_user_id LEFT JOIN historical h ON h.id=r.id)
     ${statusOnly ? `SELECT e.checkin_id IS NOT NULL AS checked_in FROM enriched e
       LEFT JOIN historical h ON h.id=e.id CROSS JOIN (SELECT lower(?) AS term)
-      WHERE lower(e.search_no)=term OR lower(trim(e.verified_chinese))=term OR lower(trim(e.verified_native))=term
-        OR (COALESCE(e.verified_no,'')='' AND lower(h.recorded_name)=term)
+      WHERE lower(e.search_no)=term OR (?=1 AND (
+        instr(lower(e.verified_chinese),term)>0 OR instr(lower(e.verified_native),term)>0
+        OR (COALESCE(e.verified_no,'')='' AND instr(lower(h.recorded_name),term)>0)))
       LIMIT 2` : 'SELECT * FROM enriched WHERE instr(lower(search_name),lower(?))>0 OR instr(lower(search_no),lower(?))>0'}`;
 }
 
-// Exact matches only. Never expose roster fields, LINE nicknames or the number of namesakes.
-export async function readExactAttendanceStatus(db, eventId, keyword) {
-  if (!keyword.trim()) throw new Error('Missing attendance keyword');
+// Only disclose status for a unique match. Employee numbers must match in full.
+export async function readAttendanceStatus(db, eventId, keyword) {
+  const term = keyword.trim();
+  if (!term) throw new Error('Missing attendance keyword');
   const kinds = await searchFieldKinds(db, eventId);
   const read = async (native, roster = true) => {
-    const { results } = await db.prepare(searchSql(native, roster, true)).bind(eventId, kinds, keyword.trim()).all();
+    const matchName = /\p{L}/u.test(term);
+    const { results } = await db.prepare(searchSql(native, roster, true)).bind(eventId, kinds, term, Number(matchName)).all();
     if (results.length > 1) return { ambiguous: true };
     return { registered: results.length === 1, checkedIn: Boolean(results[0]?.checked_in) };
   };

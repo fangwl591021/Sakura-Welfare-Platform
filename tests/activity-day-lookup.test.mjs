@@ -48,21 +48,22 @@ test('today only until 18:00 Taipei, including old links and in-flight lookups',
   assert.equal((await queryAttendance(request('00123'),{},async()=>{time=cutoff;return {lineUserId:'test'}},()=>time)).status,410);
 });
 
-test('LINE visitor exact read-only status, no enumeration, other activity or private fields',async t=>{
+test('LINE visitor can search partial names or complete employee numbers with status-only results',async t=>{
   const f=setup(t), search=(keyword,token)=>queryAttendance(request(keyword,token),f.env,verify,()=>now);
   assert.equal((await search('00123','bad')).status,401);
   assert.equal((await search('')).status,400);
   assert.equal(f.queries.length,0);
-  for(const keyword of ['測試甲','00123']){
+  for(const keyword of ['甲','測試甲','00123']){
     const res=await search(keyword);
     assert.equal(res.status,200);
     assert.match(res.headers.get('Cache-Control'),/no-store/);
     assert.deepEqual(await res.json(),{registered:true,checkedIn:true});
   }
   assert.deepEqual(await (await search('測試乙')).json(),{ambiguous:true});
-  for(const keyword of ['00125','00900','test native','測試丙'])
+  assert.deepEqual(await (await search('測')).json(),{ambiguous:true});
+  for(const keyword of ['00125','00900','test native','aTi','測試丙'])
     assert.deepEqual(await (await search(keyword)).json(),{registered:true,checkedIn:false});
-  for(const keyword of ['其他活動','舊姓名','54321','非姓名暱稱','測試','123','%%'])
+  for(const keyword of ['其他活動','舊姓名','54321','非姓名暱稱','123','%%'])
     assert.deepEqual(await (await search(keyword)).json(),{registered:false,checkedIn:false});
   for(let i=0;i<7;i++)await search('123');
   assert.equal((await search('123')).status,429);
@@ -102,10 +103,10 @@ test('Worker LIFF landing and mobile status flow, Enter, clear, name ambiguity, 
   assert.deepEqual(await summaryRows.allTextContents(),['本國43','外籍40','國籍待確認80']);
   await page.getByRole('button',{name:'更新人數'}).click();
   await page.getByText('更新時間',{exact:false}).waitFor();
-  await field.fill('測試甲');await field.press('Enter');
+  await field.fill('甲');await field.press('Enter');
   await page.getByText('已完成簽到').waitFor();
   await page.getByText('清除').click();assert.equal(await field.inputValue(),'');
-  for(const [keyword,label] of [['00124','尚未簽到'],['測試乙','請改用完整工號'],['不存在','查無報名紀錄']]){
+  for(const [keyword,label] of [['00124','尚未簽到'],['測','請多輸入幾個字'],['ati','尚未簽到'],['不存在','查無報名紀錄']]){
     await field.fill(keyword);await page.getByRole('button',{name:'查詢',exact:true}).click();await page.getByText(label).waitFor();
   }
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

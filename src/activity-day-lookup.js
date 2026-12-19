@@ -1,4 +1,4 @@
-import { readExactAttendanceStatus, readActivityPartyTotals } from './activity-roster-identity.js';
+import { readAttendanceStatus, readActivityPartyTotals } from './activity-roster-identity.js';
 
 export const lookupPath = '/activity-attendance-lookup';
 const eventId = '38693bdb-8a14-44f3-b48a-2a2ae295df11';
@@ -17,7 +17,7 @@ export function lookupMessage(link) {
     type: 'bubble',
     body: { type: 'box', layout: 'vertical', spacing: 'md', contents: [
       { type: 'text', text: '櫻Joy聖誕夜', size: 'xl', weight: 'bold', wrap: true },
-      { type: 'text', text: '請點下方按鈕，輸入完整姓名或工號查詢報名及簽到狀態。今天 18:00 截止。', wrap: true, size: 'sm', color: '#485870' }
+      { type: 'text', text: '輸入部分中文姓名、外籍本名或完整工號，即可查詢報名與簽到狀態。今天 18:00 截止。', wrap: true, size: 'sm', color: '#485870' }
     ] },
     footer: { type: 'box', layout: 'vertical', contents: [
       { type: 'button', style: 'primary', action: { type: 'uri', label: '活動出席查詢', uri: link(lookupPath) } }
@@ -48,8 +48,8 @@ export async function queryAttendance(request, env, verifyLine, clock = Date.now
   const body = await request.json().catch(() => null);
   const summary = body?.action === 'summary';
   const keyword = typeof body?.keyword === 'string' ? body.keyword.trim() : '';
-  if (!summary && (keyword.length < 2 || keyword.length > 100 || /[\u0000-\u001f]/.test(keyword)))
-    return send({ message: '請輸入完整姓名或工號，至少 2 個字。' }, 400);
+  if (!summary && (!keyword || keyword.length > 100 || /[\u0000-\u001f]/.test(keyword)))
+    return send({ message: '請輸入部分姓名或完整工號，最多 100 字。' }, 400);
   try {
     const user = await verifyLine(env, token);
     if (!user?.lineUserId) return send({ message: '無法確認 LINE 身分，請從聊天室重新開啟。' }, 401);
@@ -57,7 +57,7 @@ export async function queryAttendance(request, env, verifyLine, clock = Date.now
     if (limited(user.lineUserId, clock())) return send({ message: '查詢次數過多，請稍後再試。' }, 429);
     const event = await env.DB.prepare("SELECT id FROM welfare_activity_events WHERE id=? AND status='active' AND substr(start_at,1,10)='2026-12-19'").bind(eventId).first();
     if (!event) return send({ message: '目前未開放查詢。' }, 404);
-    const result = summary ? await readActivityPartyTotals(env.DB, event.id) : await readExactAttendanceStatus(env.DB, event.id, keyword);
+    const result = summary ? await readActivityPartyTotals(env.DB, event.id) : await readAttendanceStatus(env.DB, event.id, keyword);
     return lookupOpen(clock()) ? send(result) : expired();
   } catch {
     return send({ message: '暫時無法查詢，請稍後再試。' }, 503);
