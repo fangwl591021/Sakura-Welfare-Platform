@@ -126,11 +126,11 @@ export async function handleVendorRegistrationAssistRequest(request, env, depend
   }
   const heuristic = extractVendorFieldsHeuristically(website.text, website.url || websiteUrl);
   let aiFields = {};
-  if (env.OPENAI_API_KEY && dependencies.callOpenAiJsonContent) {
+  if (env.DASHSCOPE_API_KEY && dependencies.callModelJsonContent) {
     const content = [{ type: "input_text", text: JSON.stringify({ website_url: website.url || websiteUrl, website_text: website.text.slice(0, 12_000) }) }];
     for (const file of [businessCard, dm].filter(Boolean)) content.push({ type: "input_image", image_url: `data:${file.mimeType};base64,${file.base64}` });
     try {
-      const result = await dependencies.callOpenAiJsonContent(env, [
+      const result = await dependencies.callModelJsonContent(env, [
         { role: "system", content: [{ type: "input_text", text: "你是台灣特約店家註冊 OCR 助理。從名片、DM 與網站內容抽取公司及聯絡資料。看不清楚就留空，不得猜測。輸出 JSON：{\"name\":\"\",\"legal_name\":\"\",\"tax_id\":\"\",\"owner_name\":\"\",\"company_address\":\"\",\"contact_name\":\"\",\"phone\":\"\",\"email\":\"\",\"website_url\":\"\",\"facebook_url\":\"\",\"line_oa_id\":\"\",\"category\":\"食|衣|住|行|育|樂|醫療|生活服務|其他\",\"discount_policy\":\"\"}。" }] },
         { role: "user", content },
       ]);

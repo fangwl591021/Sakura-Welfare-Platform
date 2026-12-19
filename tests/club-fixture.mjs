@@ -3,7 +3,7 @@ import { coverFixture } from './activity-cover.test.mjs';
 import { handleClubRequest } from '../src/club-service.js';
 export function clubFixture() {
   const f=coverFixture();f.sqlite.exec(readFileSync(new URL('../migrations/0034_clubs_and_highlights.sql',import.meta.url),'utf8'));
-  f.env.OPENAI_API_KEY='synthetic-club-key';
+  f.env.DASHSCOPE_API_KEY='synthetic-club-key';
   f.deps.callAi=async (_env,messages)=>({texts:JSON.parse(messages[1].content).texts.map(text=>'translated: '+text)});
   f.env.R2_BUCKET.delete=async key=>f.files.delete(key);
   const call=(path,body,token='',extra={})=>handleClubRequest(new Request('https://activity.test'+path,{method:body?'POST':'GET',headers:{Authorization:token?'Bearer '+token:'',...(body&&!(body instanceof FormData)?{'Content-Type':'application/json'}:{}),...extra},...(body?{body:body instanceof FormData?body:JSON.stringify(body)}:{})}),f.env,f.deps);

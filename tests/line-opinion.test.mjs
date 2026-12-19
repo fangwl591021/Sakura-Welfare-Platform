@@ -56,7 +56,7 @@ function fixture(t) {
   }
   return (path, loggedIn = true) => worker.fetch(new Request(origin + path, {
     headers: loggedIn ? {Authorization:'Bearer test-session'} : {},
-  }), {DB:{prepare}, OPENAI_API_KEY:'must-not-contact-provider'}, {
+  }), {DB:{prepare}, DASHSCOPE_API_KEY:'must-not-contact-provider'}, {
     waitUntil() { throw Error('No background activity expected'); },
   });
 }

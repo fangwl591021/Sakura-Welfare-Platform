@@ -1,5 +1,6 @@
+import {modelStudioBase} from '../model-studio.js';
 export const LIMITS = Object.freeze({uploadBytes:8*1024*1024,referenceCount:3,outputCount:1,timeoutMs:90000,responseBytes:20*1024*1024,outputBytes:8*1024*1024});
-export const MODELS = Object.freeze(['gemini-nano-banana-2.1','gemini-3.1-flash-image','gemini-3-pro-image','gemini-2.5-flash-image']);
+export const MODELS = Object.freeze(['qwen-image-2.1-turbo','qwen-image-2.1-pro']);
 export const fail=(code,status=400)=>{throw Object.assign(new Error(code),{code,status});};
 export function closed(value,keys){if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!keys.includes(key)))fail('FIELD_NOT_ALLOWED',422);return value;}
 export const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
@@ -13,11 +14,12 @@ export async function boundedBytes(body,max){
 export async function jsonBody(request){const type=(request.headers.get('Content-Type')||'').split(';')[0];if(type!=='application/json')fail('AI_ADS_JSON_REQUIRED',415);try{return JSON.parse(new TextDecoder().decode(await boundedBytes(request.body,64000)));}catch(error){if(error.code)throw error;fail('AI_ADS_JSON_INVALID',422);}}
 export function configuration(env){
  const positive=value=>/^\d+$/.test(String(value??''))&&Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):null;
- const model=MODELS.includes(env.AI_ADS_IMAGE_MODEL)?env.AI_ADS_IMAGE_MODEL:null;
+ const selectedModel = env.DASHSCOPE_IMAGE_MODEL ?? 'qwen-image-2.1-turbo';
+ const model = MODELS.includes(selectedModel) ? selectedModel : null;
  const reservationMicros=positive(env.AI_ADS_IMAGE_RESERVATION_MICROS),dailyBudgetMicros=positive(env.AI_ADS_DAILY_BUDGET_MICROS),reasons=[];
  if(env.AI_ADS_ENABLED!=='1')reasons.push('AI_ADS_DISABLED');
  if(!model)reasons.push('AI_ADS_IMAGE_MODEL_NOT_CONFIGURED');
- if(typeof env.GEMINI_API_KEY!=='string'||!env.GEMINI_API_KEY.trim())reasons.push('AI_ADS_PROVIDER_NOT_CONFIGURED');
+ if(!modelStudioBase(env))reasons.push('AI_ADS_PROVIDER_NOT_CONFIGURED');
  if(!env.AI_ADS_ASSETS)reasons.push('AI_ADS_STORAGE_NOT_CONFIGURED');
  if(env.ENVIRONMENT==='ai-ads-integration-test'&&!env.AI_ADS_TEST_PROVIDER)reasons.push('AI_ADS_TEST_PROVIDER_NOT_CONFIGURED');
  if(!reservationMicros||!dailyBudgetMicros||reservationMicros>dailyBudgetMicros)reasons.push('AI_ADS_BUDGET_NOT_CONFIGURED');

@@ -53,11 +53,10 @@ export function normalizeActivityImport(result) {
   return { fields, warnings: [...new Set(warnings)] };
 }
 
-export async function extractActivityImport(env, file, callAiContent, timeoutMs = 45000, signal) {
-  if (!env.OPENAI_API_KEY || typeof callAiContent !== "function") throw new Error("AI unavailable");
+export async function extractActivityImport(env, file, callAiContent, timeoutMs = 45000, signal, pdfBody) {
+  if (!env.DASHSCOPE_API_KEY || typeof callAiContent !== "function") throw new Error("AI unavailable");
   const input = file.type === "application/pdf"
-    ? (file.fileId ? { type: "input_file", file_id: file.fileId }
-      : { type: "input_file", filename: "activity.pdf", file_data: "data:application/pdf;base64," + file.base64 })
+    ? { type: "input_file", file_data: "data:application/pdf;base64," + file.base64 }
     : { type: "input_image", image_url: "data:" + file.type + ";base64," + file.base64 };
   const result = await callAiContent(env, [
     { role: "system", content: [{ type: "input_text", text: `Extract activity facts from the attached DM or PDF as JSON only.
@@ -67,6 +66,6 @@ Use Traditional Chinese for summaries, preserve proper names. Description is pla
 Times are Asia/Taipei local YYYY-MM-DDTHH:mm. Convert explicitly stated ROC years if needed. Never infer missing years, dates or times, nor treat registration deadlines as event or check-in times. Unknown values must be empty strings with a warning.
 Do not invent a check-in window from the event time. If multiple distinct activities make the target unclear, leave fields empty and request a single activity document. Do not return IDs, status, audience or authorization fields.` }] },
     { role: "user", content: [{ type: "input_text", text: "辨識附件的活動資料，產生待人工確認的新增活動草稿。" }, input] }
-  ], { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), store: false, maxOutputTokens: 6000 });
+  ], { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), store: false, maxOutputTokens: 6000, pdfBody });
   return normalizeActivityImport(result);
 }

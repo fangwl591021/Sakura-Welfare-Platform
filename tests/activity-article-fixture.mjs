@@ -25,7 +25,7 @@ export function articleFixture() {
   }};
   db.batch=async statements=>{sqlite.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sqlite.exec('COMMIT');return result}catch(error){sqlite.exec('ROLLBACK');throw error}};
   const files=new Map(),aiCalls=[],requests=[];
-  const env={DB:db,OPENAI_API_KEY:'synthetic-only',R2_BUCKET:{async put(key,value){files.set(key,value)},async get(key){return files.has(key)?{body:files.get(key)}:null},async delete(key){files.delete(key)}}};
+  const env={DB:db,DASHSCOPE_API_KEY:'synthetic-only',R2_BUCKET:{async put(key,value){files.set(key,value)},async get(key){return files.has(key)?{body:files.get(key)}:null},async delete(key){files.delete(key)}}};
   const deps={
     requireAdmin:async({sessionToken})=>sessionToken==='synthetic-admin'?{ok:true,user:{id:'1',role:'admin'}}:{ok:false},
     findAdmin:async()=>null,

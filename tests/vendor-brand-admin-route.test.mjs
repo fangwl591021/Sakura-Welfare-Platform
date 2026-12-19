@@ -52,7 +52,7 @@ function setup(t) {
     handleActivityTutorialMedia: async () => null, handleActivityStoryRequest: async () => null, handleClubRequest: async () => null,
     handleActivityQrCheckin: async () => null, handleActivityFormRequest: async () => null, maybeHandleWorkspaceApiRequest: async () => null,
     extractLineUserIdFromQr: () => '', findAdminUidWhitelistRowReadOnly: async () => null, resolveFeaturedPartnerStoreLocale: () => '',
-    callOpenAiJson: () => { throw Error('No AI request allowed'); }, callOpenAiJsonContent: () => { throw Error('No AI request allowed'); },
+    modelJson: () => { throw Error('No AI request allowed'); },
     loginAdmin: () => { throw Error('No login request expected'); }, ensureActivityCheckinTables: () => { throw Error('No schema writes allowed'); }, normalizeActivityDateInput: () => '',
   };
   const helpers = ['corsHeaders', 'corsResponse', 'corsJson'].map(name => extract(name)).join('\n') + '\n' + ['handleVendorBrandAdminRead', 'handleVendorManagementAction'].map(name => extract(name, true)).join('\n');

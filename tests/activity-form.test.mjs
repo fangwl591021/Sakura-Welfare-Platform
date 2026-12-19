@@ -77,7 +77,7 @@ export function fixture({ legacy = false } = {}) {
     async findAdmin(_db, uid) { return uid === "line-admin" ? { active: 1, allowed_modules: "activity-checkin" } : null; },
     async callAi() { aiCalls++; return { ...structuredClone(familyForm), warnings: ["請確認年齡分組。"] }; }
   };
-  const env = { DB: db, OPENAI_API_KEY: "synthetic-not-a-credential" };
+  const env = { DB: db, DASHSCOPE_BASE_URL:'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', DASHSCOPE_API_KEY: "synthetic-not-a-credential" };
   const request = (path, data, token = "test-admin", extra = {}) => new Request("https://activity.test" + path, {
     method: data ? "POST" : "GET", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...extra },
     ...(data ? { body: JSON.stringify(data) } : {})
@@ -136,7 +136,7 @@ test("multiselect rejects unknown options and duplicates", () => {
 });
 test("AI uses only requirements and bounded non-stored generation", async () => {
   let captured;
-  const result = await generateActivityForm({ OPENAI_API_KEY: "synthetic" }, "部門、姓名", async (_env, messages, options) => {
+  const result = await generateActivityForm({ DASHSCOPE_BASE_URL:'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', DASHSCOPE_API_KEY: "synthetic" }, "部門、姓名", async (_env, messages, options) => {
     captured = { messages, options }; return { ...familyForm, warnings: ["年齡重疊"] };
   });
   assert.equal(captured.messages.length, 2); assert.equal(captured.messages[1].content, "部門、姓名");
@@ -145,7 +145,7 @@ test("AI uses only requirements and bounded non-stored generation", async () => 
 });
 test("missing key and empty AI schema fail without silently inventing fields", async () => {
   await assert.rejects(generateActivityForm({}, "姓名", () => assert.fail("AI must not run")));
-  await assert.rejects(generateActivityForm({ OPENAI_API_KEY: "synthetic" }, "姓名", async () => ({ fields: [] })));
+  await assert.rejects(generateActivityForm({ DASHSCOPE_BASE_URL:'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', DASHSCOPE_API_KEY: "synthetic" }, "姓名", async () => ({ fields: [] })));
 });
 test("non-admin is denied before management queries, AI or writes", async () => {
   const f = fixture(); const response = await f.call("/admin-api/activity-form", { action: "generate", event_id: "event-1", requirements: "姓名" }, "test-member");
@@ -245,7 +245,7 @@ test("generated inline scripts compile and existing admin markup stays intact", 
   }
 });
 
-test("Worker route reuses existing LINE verification and OpenAI configuration", async t => {
+test("Worker route reuses existing LINE verification and Alibaba Cloud configuration", async t => {
   const f = fixture();
   f.sqlite.exec(`CREATE TABLE admin_uid_whitelist(id TEXT, line_user_id TEXT, display_name TEXT, role TEXT, allowed_modules TEXT, active INTEGER, note TEXT);
     INSERT INTO admin_uid_whitelist VALUES('admin-1','line-admin','測試管理員','admin','activity-calendar',1,'');`);
@@ -253,17 +253,17 @@ test("Worker route reuses existing LINE verification and OpenAI configuration", 
   t.mock.method(globalThis, "fetch", async (url, options) => {
     calls.push({ url, options });
     if (url === "https://api.line.me/oauth2/v2.1/verify") return Response.json({ sub: "line-admin", name: "測試管理員" });
-    assert.equal(url, "https://api.openai.com/v1/responses");
-    return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ ...familyForm, warnings: [] }) }] }] });
+    assert.equal(url, "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions");
+    return Response.json({ choices: [{ finish_reason:"stop", message: { content: JSON.stringify({ ...familyForm, warnings: [] }) } }] });
   });
   try {
     const response = await worker.fetch(f.request("/admin-api/activity-form", { action: "generate", event_id: "event-1", requirements: "姓名與人數" }, "", { "X-Line-Id-Token": "synthetic-line-token" }), f.env, {});
     assert.equal(response.status, 200);
-    const request = calls.find(c => c.url === "https://api.openai.com/v1/responses").options;
+    const request = calls.find(c => c.url === "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions").options;
     const body = JSON.parse(request.body);
-    assert.equal(request.headers.Authorization, "Bearer " + f.env.OPENAI_API_KEY);
-    assert.equal(body.store, false); assert.equal(body.max_output_tokens, 6000); assert.ok(request.signal instanceof AbortSignal);
-    assert.equal(body.input[1].content[0].text, "姓名與人數");
+    assert.equal(request.headers.Authorization, "Bearer " + f.env.DASHSCOPE_API_KEY);
+    assert.equal(body.max_tokens, 6000); assert.ok(request.signal instanceof AbortSignal);
+    assert.equal(body.messages[1].content, "姓名與人數");
     assert.doesNotMatch(request.body, /synthetic-line-token|test-member|0900000000/);
     assert.ok(f.queries.every(q => /^\s*SELECT/i.test(q)));
   } finally { f.sqlite.close(); }

@@ -17,7 +17,8 @@ database_name = "sakura-welfare-db"
 database_id = "0a4bf3ce-5827-46a7-9629-155639dc7ac2"
 
 [vars]
+DASHSCOPE_BASE_URL = "https://ws-w6wlkxli1mhdavh2.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
 AI_ADS_ENABLED = "1"
-AI_ADS_IMAGE_MODEL = "gemini-3.1-flash-image"
+DASHSCOPE_IMAGE_MODEL = "qwen-image-2.1-turbo"
 AI_ADS_IMAGE_RESERVATION_MICROS = "100000"
 AI_ADS_DAILY_BUDGET_MICROS = "1000000"

@@ -96,7 +96,7 @@ async function activityImportRequest(request, env, deps) {
   try { if (!isPdf) file = validateActivityImportFile((await readBody(request, ACTIVITY_IMPORT_BODY_LIMIT)).file); }
   catch (error) { return invalid(error.message); }
   try {
-    const result = isPdf ? await extractActivityPdf(request, env, deps.callAiContent, deps.fetchAiFile)
+    const result = isPdf ? await extractActivityPdf(request, env, deps.callAiContent)
       : await extractActivityImport(env, file, deps.callAiContent);
     return json({ success: true, ...result });
   } catch (error) {

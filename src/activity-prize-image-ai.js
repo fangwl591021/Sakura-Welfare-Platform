@@ -1,8 +1,8 @@
-const modelStudioBase = /^https:\/\/(?:dashscope(?:-intl|-us)?\.aliyuncs\.com|(?:[a-z0-9-]+\.)+maas\.aliyuncs\.com)\/compatible-mode\/v1\/?$/;
+import {modelStudioBase} from './model-studio.js';
 
 export function prizeImageRecognizer(env, send = fetch) {
-  const base = String(env.DASHSCOPE_BASE_URL || '').trim();
-  if (!env.DASHSCOPE_API_KEY || !modelStudioBase.test(base)) return null;
+  const base = modelStudioBase(env);
+  if (!base) return null;
   const endpoint = base.replace(/\/$/, '') + '/chat/completions';
   return async (file, signal) => {
     const response = await send(endpoint, {

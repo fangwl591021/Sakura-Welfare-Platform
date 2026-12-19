@@ -9,7 +9,7 @@ const rich=()=>({type:'text',text:'  開頭 粗體及連結  ',runs:[{text:'  �
 
 test('rich article draft roundtrips exact inline whitespace, marks, lists and image layout without AI',async()=>{
  const f=articleFixture();try{
-  delete f.env.OPENAI_API_KEY;const mid=f.seedPhoto();
+  delete f.env.DASHSCOPE_API_KEY;const mid=f.seedPhoto();
   const blocks=[rich(),{type:'heading',level:2,text:'小標題',runs:[{text:'小',italic:true},{text:'標題',bold:true}],align:'center'},{type:'quote',text:'引用文字',runs:[{text:'引用',underline:true},{text:'文字'}],align:'right'},{type:'list',style:'ordered',items:['第一 項',''],item_runs:[[{text:'第一 ',bold:true},{text:'項',link:'mailto:hello@example.test'}],[]],align:'left'},{type:'image',media_id:mid,caption:'圖片說明',width:50,align:'center'}];
   const article=f.story('rich-draft');article.blocks=blocks;assert.equal((await f.post(article)).status,200);assert.deepEqual(stored(f,article.id).blocks,blocks);assert.equal(f.aiCalls.length,0);
   const result=await(await adminDetail(f,article.id)).json();assert.deepEqual(result.story.blocks,blocks);assert.equal((await f.fetch('/api/activity-stories/'+article.id)).status,404);

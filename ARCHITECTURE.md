@@ -9,7 +9,7 @@ flowchart TD
   Worker --> D1["Cloudflare D1"]
   Worker --> R2["Cloudflare R2"]
   Worker --> LINEAPI["LINE Messaging API / LIFF"]
-  Worker --> OpenAI["OpenAI API"]
+  Worker --> ModelStudio["阿里雲百煉（新加坡）"]
   Worker --> Telegram["Telegram Notification"]
   Admin["Admin Backend"] --> Worker
   Vendor["Vendor Portal / POS"] --> Worker
@@ -111,7 +111,7 @@ Telegram is used for operational notification:
 
 Telegram must not be treated as the source of truth.
 
-## OpenAI / AI Functions
+## Alibaba Cloud Model Studio / AI Functions
 
 AI can assist with:
 

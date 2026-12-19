@@ -29,7 +29,7 @@ export async function translateClubContent(kind, content, previous, env, callAi,
     return { locale, pending };
   }).filter(job => job.pending.length);
   if (!jobs.length) return content;
-  if (!env.OPENAI_API_KEY || typeof callAi !== 'function') throw new Error('Translation unavailable');
+  if (!env.DASHSCOPE_API_KEY || typeof callAi !== 'function') throw new Error('Translation unavailable');
   const names = contactNames(content.contact).map((name, index) => ({ name, token: '__CLUB_PERSON_' + index + '_' + crypto.randomUUID().replaceAll('-', '') + '__' }));
   const mask = value => names.reduce((result, { name, token }) => result.replaceAll(name, token), value);
   const restore = value => names.reduce((result, { name, token }) => result.replaceAll(token, name), value);

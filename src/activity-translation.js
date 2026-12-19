@@ -37,7 +37,7 @@ export async function localizeActivityData(data, language, env, callAi, {
       && value.texts.every(text => typeof text === "string" && text.trim() && text.length <= 18000)
       && value.texts.join("").length <= 72000;
     if (!valid(result)) {
-      if (!env.OPENAI_API_KEY || typeof callAi !== "function") return fallback;
+      if (!env.DASHSCOPE_API_KEY || typeof callAi !== "function") return fallback;
       const controller = new AbortController();
       let timer;
       try {

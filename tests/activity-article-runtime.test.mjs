@@ -11,7 +11,7 @@ test('real isolated workerd preserves full article across draft, publish, replay
     let aiCalls=0;export default{async fetch(request,env){if(new URL(request.url).pathname==='/__fixture-stats')return Response.json({aiCalls});
     return await handleActivityStoryRequest(request,env,{requireAdmin:async({sessionToken})=>sessionToken==='synthetic-admin'?{ok:true,user:{id:'1',role:'admin'}}:{ok:false},findAdmin:async()=>null,verifyLine:async(_env,token)=>token==='synthetic-employee'?{lineUserId:'${employee}'}:null,callAi:async(_env,messages)=>{aiCalls++;return {texts:JSON.parse(messages[1].content).texts.map(text=>text?'translated '+text:'')}}})||new Response('Not found',{status:404})}}`;
   const bundle=await build({stdin:{contents:entry,resolveDir:process.cwd()},bundle:true,write:false,format:'esm',platform:'browser',target:'es2022'});
-  const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:'2026-05-08',d1Databases:{DB:'synthetic-article-only'},r2Buckets:['R2_BUCKET'],bindings:{OPENAI_API_KEY:'synthetic-only'}});
+  const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:'2026-05-08',d1Databases:{DB:'synthetic-article-only'},r2Buckets:['R2_BUCKET'],bindings:{DASHSCOPE_API_KEY:'synthetic-only'}});
   try{
     const db=await mf.getD1Database('DB'),bucket=await mf.getR2Bucket('R2_BUCKET');
     for(const sql of [

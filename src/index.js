@@ -1,3 +1,4 @@
+import {modelJson, modelStudioBase} from './model-studio.js';
 import {sakuraAdminLogoData} from "./admin-brand-logo.js";
 import { requestEnvironment, requestWork, ensureKnownSchema } from "./request-work.js";
 import { lifeInfoStationItemLanguage, lifeInfoEmployeeEligible, buildLifeInfoStationMessage, partitionLifeInfoForwardPayload, signLifeInfoForwardPayload } from "./life-info-station.js";
@@ -468,11 +469,11 @@ const welfareWorker = {
       return handleWelfareShop(request, env, () => resolveAdminPrincipal(request, DB, env, editorDeps),
         id => queueWelfareShopNotifications(env,ctx,id));
     }
-    const storyResponse = await handleActivityStoryRequest(request, env, { ...activityAuth, callAi: callOpenAiJson });
+    const storyResponse = await handleActivityStoryRequest(request, env, { ...activityAuth, callAi: modelJson });
     if (storyResponse) return storyResponse;
     if (request.method === "GET" && url.pathname === "/activity-stories-admin") return htmlResponse(activityStoriesAdminHtml(), env);
     if (request.method === "GET" && url.pathname === "/activity-story-grants") return Response.redirect(new URL("/admin-uid-whitelist", request.url).href, 302);
-    const clubResponse = await handleClubRequest(request, env, { ...activityAuth, callAi: callOpenAiJson });
+    const clubResponse = await handleClubRequest(request, env, { ...activityAuth, callAi: modelJson });
     if (clubResponse) return clubResponse;
     if (request.method === "GET" && url.pathname === "/club-admin") return htmlResponse(buildClubAdminHtml(), env);
     if (request.method === "GET" && ["/clubs", "/clubs-id", "/clubs-th", "/clubs-vi"].includes(url.pathname)) {
@@ -519,8 +520,8 @@ const welfareWorker = {
       verifyLine: verifyActivityLineIdentity,
       ensureEmployeeBinding: ensureBinding,
       findAdmin: findAdminUidWhitelistRowReadOnly,
-      callAi: callOpenAiJson,
-      callAiContent: callOpenAiJsonContent,
+      callAi: modelJson,
+      callAiContent: modelJson,
     });
     if (activityFormResult) return activityFormResult;
 
@@ -1291,7 +1292,7 @@ if (request.method === "GET" && url.pathname === "/vendor-login") {
     }
 
     if (request.method === "POST" && url.pathname === "/api/vendor-registration-assist") {
-      return corsJson(await handleVendorRegistrationAssistRequest(request, env, { callOpenAiJsonContent }));
+      return corsJson(await handleVendorRegistrationAssistRequest(request, env, { callModelJsonContent:modelJson }));
     }
 
     if (request.method === "GET" && url.pathname === "/vendor-management") {
@@ -4063,7 +4064,7 @@ async function getHubTest(url, db, env) {
       d1: Boolean(db),
       lineChannelSecret: Boolean(env.LINE_CHANNEL_SECRET),
       lineChannelAccessToken: Boolean(env.LINE_CHANNEL_ACCESS_TOKEN),
-      openaiApiKey: Boolean(env.OPENAI_API_KEY),
+      modelStudioConfigured: Boolean(modelStudioBase(env)),
       googlePlacesApiKey: Boolean(env.GOOGLE_MAPS_API_KEY || env.GOOGLE_PLACES_API_KEY),
     },
     d1: {
@@ -7003,7 +7004,7 @@ async function getLineIdentityMap(db, rows) {
 
 async function generateLineMonitorReplySuggestion(db, env, thread) {
   const fallback = fallbackLineMonitorReplySuggestion(thread.messages || []);
-  if (!env.OPENAI_API_KEY) return { reply: fallback, source: "rule", reason: "OPENAI_API_KEY is not configured." };
+  if (!env.DASHSCOPE_API_KEY) return { reply: fallback, source: "rule", reason: "DASHSCOPE_API_KEY is not configured." };
 
   let knowledgeContext = "";
   try {
@@ -7033,7 +7034,7 @@ async function generateLineMonitorReplySuggestion(db, env, thread) {
   }));
 
   try {
-    const result = await callOpenAiJson(env, [
+    const result = await modelJson(env, [
       {
         role: "system",
         content:
@@ -7058,9 +7059,9 @@ async function generateLineMonitorReplySuggestion(db, env, thread) {
 
     const reply = String(result.reply || "").trim();
     if (!reply || /(\?{2,}|�)/.test(reply)) return { reply: fallback, source: "rule", reason: "AI returned empty or invalid text." };
-    return { reply: reply.slice(0, 1200), source: "openai", reason: String(result.reason || "").slice(0, 500) };
+    return { reply: reply.slice(0, 1200), source: "aliyun", reason: String(result.reason || "").slice(0, 500) };
   } catch (err) {
-    return { reply: fallback, source: "rule", reason: "OpenAI request failed: " + (err && err.message ? err.message : String(err)) };
+    return { reply: fallback, source: "rule", reason: "阿里雲 AI request failed: " + (err && err.message ? err.message : String(err)) };
   }
 }
 
@@ -8126,7 +8127,7 @@ async function getTasksCenterDashboard(db) {
     ["合約與文件提醒", "合約、保險、營登、食品登錄與續約提醒。"],
     ["會員與名冊", "員工綁定、名冊匯入、外籍員工語系與身分異常。"],
     ["推播與活動", "分眾推播、活動通知、失敗名單與開封成效追蹤。"],
-    ["系統通知", "Webhook、母站 API、OpenAI、Google Map、R2、D1 狀態。"],
+    ["系統通知", "Webhook、母站 API、阿里雲 AI、Google Map、R2、D1 狀態。"],
   ];
 
   return { success: true, summary, tasks: merged, categories };
@@ -12152,7 +12153,7 @@ async function generateVendorShowcaseJson(env, input) {
   const isDm = assetType === "dm";
   const isServices = assetType === "service_items";
   const fallback = buildRuleVendorShowcase(input);
-  if (!env.OPENAI_API_KEY) return fallback;
+  if (!env.DASHSCOPE_API_KEY) return fallback;
 
   const system =
     "你是福委會特約店微官網內容編輯、DM OCR 與商城陳列專家。根據菜單、商品 DM、活動海報或服務表，產出可放在店家微官網與 LINE Flex 的完整展示資料。若是 DM 或活動海報，必須完整抽取所有可辨識的方案、商品、活動、價格、日期、限制與聯絡方式，不可只摘要一兩項；若文字或圖片看不清楚，該欄標示需洽店家。若是菜單，保留主要可辨識品項，最多 20 筆。若是服務項目，列出完整服務、適合對象、預約方式與員工優惠。輸出 JSON：{\"title\":\"\",\"subtitle\":\"\",\"hero_text\":\"\",\"full_description\":\"\",\"highlights\":[\"\"],\"items\":[{\"name\":\"\",\"description\":\"\",\"price_text\":\"\",\"employee_offer\":\"\",\"terms\":\"\",\"image_hint\":\"\"}],\"employee_benefit\":\"\",\"visitor_notice\":\"\",\"cta_label\":\"查看詳情\",\"cta_url\":\"\",\"source_image_url\":\"\",\"source_file_url\":\"\"}。";
@@ -12179,10 +12180,10 @@ async function generateVendorShowcaseJson(env, input) {
     content.push({ type: "input_image", image_url: `data:${file.mimeType};base64,${pureBase64}` });
   }
 
-  const result = await callOpenAiJsonContent(env, [
+  const result = await modelJson(env, [
     { role: "system", content: [{ type: "input_text", text: system }] },
     { role: "user", content }
-  ]);
+  ]).catch(() => ({}));
   const merged = { ...fallback, ...result };
   const itemLimit = isDm ? 20 : (isServices ? 16 : 20);
   merged.items = Array.isArray(merged.items) ? merged.items.slice(0, itemLimit) : fallback.items;
@@ -12402,41 +12403,41 @@ async function callMotherPointApi(url, payload) {
 }
 
 async function summarizeKnowledge(env, title, body) {
-  if (!env.OPENAI_API_KEY) return body.slice(0, 500);
-  const result = await callOpenAiJson(env, [
+  if (!env.DASHSCOPE_API_KEY) return body.slice(0, 500);
+  const result = await modelJson(env, [
     { role: "system", content: "你是福委會知識庫整理員。請用繁體中文輸出 JSON，只回 {\"summary\":\"...\"}。" },
     { role: "user", content: `標題：${title}\n內容：${body.slice(0, 6000)}` }
-  ]);
-  return String(result.summary || "").slice(0, 1000);
+  ]).catch(() => ({}));
+  return String(result.summary || body.slice(0, 500)).slice(0, 1000);
 }
 
 async function generateWelfareAnswer(env, question, language, context) {
-  if (!env.OPENAI_API_KEY) {
+  if (!env.DASHSCOPE_API_KEY) {
     return { text: fallbackWelfareAnswer(question, language), raw: { fallback: true } };
   }
-  const result = await callOpenAiJson(env, [
+  const result = await modelJson(env, [
     {
       role: "system",
       content:
         "你是櫻花福委會 LINE OA 助理。可回答員工福利、特約店家優惠、廠商上架、QR 核銷與外籍員工常見問題。若問題語言是印尼文或泰文，請用同語言回覆；不確定時用繁體中文。不得編造未審核優惠。輸出 JSON：{\"answer\":\"...\"}。"
     },
     { role: "user", content: JSON.stringify({ language, question, knowledge_context: context.slice(0, 6000) }) }
-  ]);
+  ]).catch(() => ({}));
   return { text: String(result.answer || fallbackWelfareAnswer(question, language)).slice(0, 1200), raw: result };
 }
 
 async function generateOfferDraft(env, text) {
-  if (!env.OPENAI_API_KEY) {
+  if (!env.DASHSCOPE_API_KEY) {
     return buildRuleOfferDraft(text);
   }
-  const result = await callOpenAiJson(env, [
+  const result = await modelJson(env, [
     {
       role: "system",
       content:
         "你是商城上架專家。根據菜單或商品文字產生福委會優惠草稿。必須有原價、員工價、訪客價，且訪客價不得低於員工價。輸出 JSON：{\"title\":\"\",\"category\":\"食|衣|住|行|育|樂|醫療|其他\",\"description\":\"\",\"original_price\":0,\"employee_price\":0,\"visitor_price\":0,\"employee_discount_label\":\"\",\"visitor_discount_label\":\"\",\"usage_limit\":\"\",\"review_note\":\"\"}。"
     },
     { role: "user", content: text.slice(0, 6000) }
-  ]);
+  ]).catch(() => ({}));
   const draft = { ...buildRuleOfferDraft(text), ...result };
   if (/(\?{2,}|�)/.test(String(draft.title || "") + String(draft.description || ""))) {
     return buildRuleOfferDraft(text);
@@ -12445,36 +12446,6 @@ async function generateOfferDraft(env, text) {
   draft.employee_price = Number(draft.employee_price || 0);
   draft.visitor_price = Math.max(Number(draft.visitor_price || draft.original_price || 0), Number(draft.employee_price || 0));
   return draft;
-}
-
-async function callOpenAiJson(env, messages, options = {}) {
-  return callOpenAiJsonContent(env, messages.map((message) => ({
-    role: message.role,
-    content: [{ type: "input_text", text: message.content }]
-  })), options);
-}
-
-async function callOpenAiJsonContent(env, input, options = {}) {
-  const response = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    ...(options.signal ? { signal: options.signal } : {}),
-    headers: {
-      "Authorization": "Bearer " + env.OPENAI_API_KEY,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: env.OPENAI_MODEL || "gpt-4.1-mini",
-      input,
-      ...(options.store !== undefined ? { store: options.store } : {}),
-      ...(options.maxOutputTokens ? { max_output_tokens: options.maxOutputTokens } : {}),
-      text: { format: { type: "json_object" } }
-    }),
-  });
-  if (!response.ok) return {};
-  const payload = await response.json();
-  const outputText = extractOpenAiOutputText(payload);
-  if (!outputText) return {};
-  try { return JSON.parse(outputText); } catch (err) { return {}; }
 }
 
 function buildRuleOfferDraft(text) {
@@ -12821,21 +12792,12 @@ function classifyMessageSentiment(text) {
 }
 
 async function analyzeLineMessageWithGpt(text, ruleResult, env) {
-  if (!env.OPENAI_API_KEY) return null;
+  if (!env.DASHSCOPE_API_KEY) return null;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort("timeout"), 8000);
   try {
-    const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "Authorization": "Bearer " + env.OPENAI_API_KEY,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: env.OPENAI_MODEL || "gpt-4.1-mini",
-        input: [
+    const input = [
           {
             role: "system",
             content: [
@@ -12868,37 +12830,13 @@ async function analyzeLineMessageWithGpt(text, ruleResult, env) {
               }
             ]
           }
-        ],
-        text: {
-          format: {
-            type: "json_object"
-          }
-        }
-      }),
-    });
-
-    if (!response.ok) return null;
-    const payload = await response.json();
-    const outputText = extractOpenAiOutputText(payload);
-    if (!outputText) return null;
-    return normalizeGptAnalysis(JSON.parse(outputText));
+        ];
+    return normalizeGptAnalysis(await modelJson(env, input, {signal:controller.signal}));
   } catch (err) {
     return null;
   } finally {
     clearTimeout(timeout);
   }
-}
-
-function extractOpenAiOutputText(payload) {
-  if (payload && typeof payload.output_text === "string") return payload.output_text;
-  const output = Array.isArray(payload && payload.output) ? payload.output : [];
-  for (const item of output) {
-    const content = Array.isArray(item.content) ? item.content : [];
-    for (const part of content) {
-      if (typeof part.text === "string") return part.text;
-    }
-  }
-  return "";
 }
 
 function normalizeGptAnalysis(value) {
@@ -20244,7 +20182,7 @@ const hubStatusHtml = `<!doctype html>
     <div class="top">
       <div>
         <h1>Webhook 轉發狀態</h1>
-        <p class="hint">只讀檢測母站、子站、LINE Bot、D1、OpenAI 與最新 webhook intake，不會消耗 replyToken。</p>
+        <p class="hint">只讀檢測母站、子站、LINE Bot、D1、阿里雲 AI 與最新 webhook intake，不會消耗 replyToken。</p>
       </div>
       <div class="actions">
         <button class="btn primary" id="reloadBtn" type="button">重新檢測</button>
@@ -20297,7 +20235,7 @@ const hubStatusHtml = `<!doctype html>
         html.push(row(childOk?'ok':'warn',childOk?'接收正常':'待檢查','主 Webhook',data.webhookUrl||'-','',true));
         html.push(row(childOk?'ok':'warn',childOk?'子站啟用':'待檢查','子 Webhook',data.childWebhookUrl||'-','',true));
         html.push(row(tokenOk?'ok':'bad',tokenOk?'Token 正常':'Token 異常','LINE Bot',bot.name||bot.error||'-','HTTP '+String(bot.status||0),false));
-        html.push(row(coreOk?'ok':'warn',coreOk?'核心完整':'設定需檢查','系統綁定','D1='+(b.d1?'OK':'NO')+' / LINE Secret='+(b.lineChannelSecret?'OK':'NO')+' / LINE Token='+(b.lineChannelAccessToken?'OK':'NO')+' / OpenAI='+(b.openaiApiKey?'OK':'NO')+' / Google Places='+(b.googlePlacesApiKey?'OK':'NO'),'',false));
+        html.push(row(coreOk?'ok':'warn',coreOk?'核心完整':'設定需檢查','系統綁定','D1='+(b.d1?'OK':'NO')+' / LINE Secret='+(b.lineChannelSecret?'OK':'NO')+' / LINE Token='+(b.lineChannelAccessToken?'OK':'NO')+' / 阿里雲 AI='+(b.modelStudioConfigured?'OK':'NO')+' / Google Places='+(b.googlePlacesApiKey?'OK':'NO'),'',false));
         html.push(row(d1.ok?'ok':'bad',d1.ok?'D1 可讀':'D1 異常','D1 最新事件',latest.message_text||'-',fmtTime(latest.created_at),false));
         html.push(row(intake.signature_valid?'ok':'warn',intake.signature_valid?'簽章有效':'簽章待查','最新 Intake',(intake.route||'-')+' / '+(intake.first_event_type||'-')+' / '+(intake.first_source_type||'-')+' / '+(intake.stage||'-')+(intake.error?' / '+intake.error:''),fmtTime(intake.created_at),false));
         html.push(row('ok','監控入口','聊天室監控',data.monitorUrl||'-','',true));
@@ -20433,7 +20371,7 @@ const sakuraAdminHtml = `
     function buildNav(){qs("#nav").innerHTML=groups.map(function(g){return '<div class="group '+(g.col?'collapsed':'')+'"><button class="group-title" type="button"><span>'+esc(g.t)+'</span><span class="count">'+g.c+'</span><span class="chev">▾</span></button><div class="items">'+g.items.map(function(i){return '<button class="nav-item '+(i[0]==='dashboard'?'active':'')+'" data-module="'+i[0]+'"><span class="icon">'+esc(i[1])+'</span><span class="nav-text">'+esc(i[2])+'</span>'+(i[3]?'<span class="badge '+(String(i[3]).indexOf('g')>0?'gold':'')+'">'+esc(String(i[3]).replace('g',''))+'</span>':'<span></span>')+'</button>'}).join('')+'</div></div>'}).join('')}
     function setNavBadge(id,value,gold){var b=qs(\'.nav-item[data-module="\'+id+\'"]\');if(!b)return;var old=b.querySelector(\'.badge\');if(old)old.remove();if(!value)return;var s=document.createElement(\'span\');s.className=\'badge \'+(gold?\'gold\':\'');s.textContent=String(value);b.appendChild(s)}function label(t){return {complaint:T.complaint,praise:T.praise,risk:T.risk,vendor_support:T.vendorSupport,general:T.general}[t]||t||T.general}function cls(p,s){if(p==='high')return'alert';if(s==='open')return'wait';if(s==='archived'||s==='done')return'ok';return'info'}
     function showModule(id,btn){if(!window.sakuraAdminSessionRole){window.sakuraPendingModule={id:id,btn:btn};return;}var section={"chat-monitor":"monitorContent","rich-menu":"richMenuContent","line-push":"linePushContent",push:"linePushContent",employees:"crmContent",visitors:"crmContent"}[id];if(section){document.querySelectorAll("#"+section+" iframe[data-src]").forEach(function(frame){frame.src=frame.dataset.src;delete frame.dataset.src;});}var workflowTab=workflowModules[id]||"";var isVendor=vendorModules.indexOf(id)>-1||!!workflowTab||id==='map-entry'||id==='keywords'||id==='reports'||id==='tasks'||id==='activity-calendar'||id==='activity-history'||id==='clubs'||id==='admin-access'||id==='webhook'||id==='settings';document.body.classList.toggle('monitor-full',id==='chat-monitor');document.body.classList.toggle('vendor-full',isVendor);qsa('.nav-item').forEach(function(x){x.classList.remove('active')});if(btn)btn.classList.add('active');var info=moduleMap[id]||[btn?btn.querySelector('.nav-text').textContent:'功能模組','Prototype',T.proto];qs('#pageTitle').textContent=info[0];qs('#pageHint').textContent=info[1]+' / '+info[2];['dashboardContent','lineOverviewContent','moduleContent','monitorContent','richMenuContent','flexContent','linePushContent','vendorContent','crmContent'].forEach(function(x){document.getElementById(x).style.display='none'});if(id==='dashboard'){document.getElementById('dashboardContent').style.display='';loadOperationsDashboard();return}if(id==='tasks'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/tasks-center?embedded=1';return}if(id==='activity-history'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/activity-checkin-admin?view=history&embedded=1';return}if(id==='activity-calendar'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/activity-checkin-admin?embedded=1';return}if(id==='clubs'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/club-admin?embedded=1';return}if(id==='activity-stories'||id==='story-grants'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src=(id==='activity-stories'?'/activity-stories-admin':'/activity-story-grants')+'?embedded=1';return}if(id==='line-overview'){document.getElementById('lineOverviewContent').style.display='';loadLineOverview();return}if(id==='webhook'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/hub-status?embedded=1';return}if(id==='chat-monitor'){document.getElementById('monitorContent').style.display='';return}if(id==='rich-menu'){document.getElementById('richMenuContent').style.display='';return}if(id==='push-history'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/line-push-history?embedded=1';return}if(id==='line-push'||id==='push'){document.getElementById('linePushContent').style.display='';return}if(id==='flex'){window.location.href='/flex-template-editor?from=admin';return}if(id==='employees'||id==='visitors'){document.getElementById('crmContent').style.display='';return}if(id==='reports'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/welfare-reports?embedded=1';return}if(id==='map-entry'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/map-entry';return}if(id==='keywords'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/line-keyword-rules';return}if(id==='admin-access'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/admin-uid-whitelist';return}if(id==='settings'){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/system-settings?embedded=1';return}if(isVendor){document.getElementById('vendorContent').style.display='';document.getElementById('vendorFrame').src='/vendor-management?module='+encodeURIComponent(workflowTab||id);return}document.getElementById('moduleContent').style.display='';document.getElementById('moduleLead').textContent=info[0];document.getElementById('moduleDescription').textContent=info[2]}
-    async function loadLineOverview(){try{var hubP=fetch('/api/hub-test?ts='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()});var eventsP=fetch('/admin-api/line-events?ts='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()});var threadsP=fetch('/api/line-oa/threads?ts='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()});var all=await Promise.all([hubP,eventsP,threadsP]);var hub=all[0].data||all[0],ev=all[1],threads=all[2].data||[];var events=ev.events||[],summary=ev.summary||{};loWebhook.textContent=hub.bindings&&hub.bindings.d1?'已接通':'待檢查';loWebhookPills.innerHTML='<span class=pill '+(hub.bindings&&hub.bindings.d1?'ok':'bad')+'">D1</span><span class="pill '+(hub.bindings&&hub.bindings.lineChannelSecret?'ok':'bad')+'">LINE Secret</span><span class="pill '+(hub.bindings&&hub.bindings.lineChannelAccessToken?'ok':'bad')+'">LINE Token</span><span class="pill '+(hub.bindings&&hub.bindings.openaiApiKey?'ok':'warn')+'">OpenAI</span>';loBot.textContent=hub.lineBot&&hub.lineBot.ok?'正常':'未連線';loBotName.textContent=hub.lineBot&&hub.lineBot.name?hub.lineBot.name:'請檢查 LINE_CHANNEL_ACCESS_TOKEN';loThreads.textContent=threads.length;loOpen.textContent=summary.open||events.filter(function(x){return x.processStatus==='open'}).length||0;loRisk.textContent='抱怨 '+(summary.complaints||0)+' / 高風險 '+(summary.high||0);loEvents.innerHTML=events.slice(0,6).map(function(x){return '<tr><td>'+esc(x.messageText||T.noText)+(x.aiSummary?'<div class="hint">AI: '+esc(x.aiSummary)+'</div>':'')+'</td><td><span class="status '+cls(x.priority,x.processStatus)+'">'+esc(label(x.sentimentType))+'</span></td><td>'+esc(x.processStatus||'')+'</td><td>'+esc(x.createdAt||'')+'</td></tr>'}).join('')||'<tr><td colspan="4">'+T.none+'</td></tr>';var focus=events.filter(function(x){return x.processStatus==='open'||x.priority==='high'||x.sentimentType==='complaint'||x.sentimentType==='vendor_support'}).slice(0,4);loFocus.innerHTML=focus.map(function(x){return '<div class="mini-row"><b>'+esc(label(x.sentimentType))+'</b><p>'+esc(x.aiReason||x.messageText||T.noText)+'</p></div>'}).join('')||'<div class="mini-row"><b>目前穩定</b><p>沒有待處理的抱怨、高風險或廠商支援訊息。</p></div>';loUpdated.textContent='同步 '+new Date().toLocaleTimeString('zh-TW')}catch(e){loWebhook.textContent='讀取失敗';loEvents.innerHTML='<tr><td colspan="4">讀取失敗：'+esc(e.message)+'</td></tr>';loFocus.innerHTML='<div class="mini-row"><b>讀取失敗</b><p>'+esc(e.message)+'</p></div>'}}
+    async function loadLineOverview(){try{var hubP=fetch('/api/hub-test?ts='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()});var eventsP=fetch('/admin-api/line-events?ts='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()});var threadsP=fetch('/api/line-oa/threads?ts='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()});var all=await Promise.all([hubP,eventsP,threadsP]);var hub=all[0].data||all[0],ev=all[1],threads=all[2].data||[];var events=ev.events||[],summary=ev.summary||{};loWebhook.textContent=hub.bindings&&hub.bindings.d1?'已接通':'待檢查';loWebhookPills.innerHTML='<span class=pill '+(hub.bindings&&hub.bindings.d1?'ok':'bad')+'">D1</span><span class="pill '+(hub.bindings&&hub.bindings.lineChannelSecret?'ok':'bad')+'">LINE Secret</span><span class="pill '+(hub.bindings&&hub.bindings.lineChannelAccessToken?'ok':'bad')+'">LINE Token</span><span class="pill '+(hub.bindings&&hub.bindings.modelStudioConfigured?'ok':'warn')+'">阿里雲 AI</span>';loBot.textContent=hub.lineBot&&hub.lineBot.ok?'正常':'未連線';loBotName.textContent=hub.lineBot&&hub.lineBot.name?hub.lineBot.name:'請檢查 LINE_CHANNEL_ACCESS_TOKEN';loThreads.textContent=threads.length;loOpen.textContent=summary.open||events.filter(function(x){return x.processStatus==='open'}).length||0;loRisk.textContent='抱怨 '+(summary.complaints||0)+' / 高風險 '+(summary.high||0);loEvents.innerHTML=events.slice(0,6).map(function(x){return '<tr><td>'+esc(x.messageText||T.noText)+(x.aiSummary?'<div class="hint">AI: '+esc(x.aiSummary)+'</div>':'')+'</td><td><span class="status '+cls(x.priority,x.processStatus)+'">'+esc(label(x.sentimentType))+'</span></td><td>'+esc(x.processStatus||'')+'</td><td>'+esc(x.createdAt||'')+'</td></tr>'}).join('')||'<tr><td colspan="4">'+T.none+'</td></tr>';var focus=events.filter(function(x){return x.processStatus==='open'||x.priority==='high'||x.sentimentType==='complaint'||x.sentimentType==='vendor_support'}).slice(0,4);loFocus.innerHTML=focus.map(function(x){return '<div class="mini-row"><b>'+esc(label(x.sentimentType))+'</b><p>'+esc(x.aiReason||x.messageText||T.noText)+'</p></div>'}).join('')||'<div class="mini-row"><b>目前穩定</b><p>沒有待處理的抱怨、高風險或廠商支援訊息。</p></div>';loUpdated.textContent='同步 '+new Date().toLocaleTimeString('zh-TW')}catch(e){loWebhook.textContent='讀取失敗';loEvents.innerHTML='<tr><td colspan="4">讀取失敗：'+esc(e.message)+'</td></tr>';loFocus.innerHTML='<div class="mini-row"><b>讀取失敗</b><p>'+esc(e.message)+'</p></div>'}}
     function num(v){return Number(v||0).toLocaleString('zh-TW')}
     function money(v){return '$'+Number(v||0).toLocaleString('zh-TW')}
     var dashboardLoadVersion=0,dashboardAbort=null;

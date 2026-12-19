@@ -17,7 +17,7 @@ function fixture(){
  const db={prepare(sql){const statement=(...args)=>({async first(){const result=sqlite.prepare(sql).get(...args)||null;reads.push({sql,bytes:bytes(result)});return result;},async all(){const results=sqlite.prepare(sql).all(...args);reads.push({sql,bytes:bytes(results)});return {results};},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}}});return {...statement(),bind:statement}}};
  db.batch=async statements=>{sqlite.exec('BEGIN');try{const results=[];for(const statement of statements)results.push(await statement.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}};
  const aiCalls=[];const goodAi=async(_env,messages,options)=>{const input=JSON.parse(messages[1].content).texts,locale=messages[0].content.includes('Indonesian')?'id':'th';aiCalls.push({input,locale,options});return {texts:input.map(value=>value?(locale.toUpperCase()+' '+value):'')};};
- const env={DB:db,OPENAI_API_KEY:'synthetic-only',R2_BUCKET:{async get(){return {body:new Uint8Array([255,216,255,217])}}}};
+ const env={DB:db,DASHSCOPE_API_KEY:'synthetic-only',R2_BUCKET:{async get(){return {body:new Uint8Array([255,216,255,217])}}}};
  const auth={admin:{id:'1',role:'admin'},editor:{id:'2',line_user_id:CLUB_EDITOR,role:'club_editor'},activity:{id:'3',role:'activity_editor'}};
  const deps={requireAdmin:async({sessionToken})=>auth[sessionToken]?{ok:true,user:auth[sessionToken]}:{ok:false},findAdmin:async()=>null,verifyLine:async(_env,token)=>token==='employee-token'?{lineUserId:EMPLOYEE}:null,callAi:goodAi};
  const req=(path,{body,raw,token='admin',method=(body||raw)?'POST':'GET',headers={}}={})=>handleActivityStoryRequest(new Request('https://article.test'+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...((body||raw)?{'Content-Type':'application/json'}:{}),...headers},...((body||raw)?{body:raw??JSON.stringify(body)}:{})}),env,deps);
@@ -31,7 +31,7 @@ function fixture(){
 
 test('long article draft roundtrips full text and every new block without an AI key',async()=>{
  const f=fixture();try{
-  delete f.env.OPENAI_API_KEY;f.deps.callAi=()=>{throw Error('Draft must not use AI')};
+  delete f.env.DASHSCOPE_API_KEY;f.deps.callAi=()=>{throw Error('Draft must not use AI')};
   f.sqlite.prepare('INSERT INTO welfare_activity_story_media(id,unit_id,object_key,mime_type,original_name,file_size,actor,request_id) VALUES(?,?,?,?,?,?,?,?)').run('photo','club-a','private-photo','image/jpeg','fixture.jpg',4,'synthetic','photo-request');
   const text='文'.repeat(50000),blocks=[{type:'heading',level:2,text:'段落標題'},{type:'text',text},{type:'quote',text:'引用\n原文'},{type:'list',style:'ordered',items:['第一項','第二項']},{type:'image',media_id:'photo',caption:'照片說明'},{type:'video',url:'https://www.youtube.com/watch?v=uUJU66syCgk'}];
   const story=f.article('long-draft',{blocks});assert.ok(new TextEncoder().encode(JSON.stringify(f.payload(story))).length>150000);
@@ -114,7 +114,7 @@ test('article writes retain unit/media ownership, scoped transfers and revision 
 });
 
 test('highlight block/text caps and provider-dependent draft behavior remain unchanged',async()=>{
- const f=fixture();try{for(const blocks of [[{type:'heading',level:2,text:'x'}],[{type:'quote',text:'x'}],[{type:'list',style:'bullet',items:['x']}],[{type:'text',text:'x'.repeat(6001)}],Array.from({length:101},()=>({type:'text',text:''}))])assert.equal((await f.save(f.article(crypto.randomUUID(),{type:'highlight',blocks}))).status,400);delete f.env.OPENAI_API_KEY;assert.equal((await f.save(f.article('highlight-draft',{type:'highlight'}))).status,503);assert.equal(f.row('highlight-draft'),undefined);f.env.OPENAI_API_KEY='synthetic-only';f.deps.callAi=async(...args)=>{await f.goodAi(...args);return {texts:JSON.parse(args[1][1].content).texts};};assert.equal((await f.save(f.article('highlight-ok',{type:'highlight',blocks:[{type:'text',text:'x'.repeat(6000)}]}))).status,200);assert.equal(f.aiCalls.length,2);}finally{f.close();}
+ const f=fixture();try{for(const blocks of [[{type:'heading',level:2,text:'x'}],[{type:'quote',text:'x'}],[{type:'list',style:'bullet',items:['x']}],[{type:'text',text:'x'.repeat(6001)}],Array.from({length:101},()=>({type:'text',text:''}))])assert.equal((await f.save(f.article(crypto.randomUUID(),{type:'highlight',blocks}))).status,400);delete f.env.DASHSCOPE_API_KEY;assert.equal((await f.save(f.article('highlight-draft',{type:'highlight'}))).status,503);assert.equal(f.row('highlight-draft'),undefined);f.env.DASHSCOPE_API_KEY='synthetic-only';f.deps.callAi=async(...args)=>{await f.goodAi(...args);return {texts:JSON.parse(args[1][1].content).texts};};assert.equal((await f.save(f.article('highlight-ok',{type:'highlight',blocks:[{type:'text',text:'x'.repeat(6000)}]}))).status,200);assert.equal(f.aiCalls.length,2);}finally{f.close();}
 });
 
 test('51 valid long articles use SQL-projected public/admin lists and bounded legacy reads',async()=>{
