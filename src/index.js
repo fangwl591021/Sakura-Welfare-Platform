@@ -87,6 +87,8 @@ import { flushWelfareShopTelegram } from "./welfare-shop-telegram.js";
 import { flushWelfareShopDirectorEmail } from "./welfare-shop-director-email.js";
 import { welfareShopHtml, welfareShopAdminHtml, welfareShopSettingsHtml, welfareShopPreviewHtml } from "./welfare-shop-ui.js";
 import { buildWelfareShopMessage, isWelfareShopCommand, isWelfareShopEvent } from "./welfare-shop-chat.js";
+import { lookupPath, isLookupEvent, lookupMessage, queryAttendance } from "./activity-day-lookup.js";
+import { lookupPage } from "./activity-day-lookup-ui.js";
 import { activityStoriesAdminHtml } from "./activity-stories-admin-ui.js";
 import { buildClubPageHtml } from "./club-ui.js";
 import { buildClubAdminHtml } from "./club-admin-ui.js";
@@ -357,6 +359,9 @@ const welfareWorker = {
     const BUCKET = env.R2_BUCKET;
     const DB = env.DB;
 
+    if (request.method === "GET" && url.pathname === lookupPath) return lookupPage(getLiffId(env));
+    if (url.pathname === "/api" + lookupPath) return queryAttendance(request, env, verifyActivityLineIdentity);
+
     if (url.pathname === "/api/vendor-account") {
       return vendorRecovery(request,env,ctx,{origin:getPublicOrigin(env),verifyLine:verifyActivityLineIdentity});
     }
@@ -566,7 +571,7 @@ const welfareWorker = {
       const lotteryEntry = liffTargetUrl?.pathname === "/editor-workspace" && liffStatePath === lotteryChatEntryPath;
       const practiceEntry = /^\/activity-checkin-admin\?view=practice&event_id=[A-Za-z0-9_-]{1,100}$/.test(liffStatePath);
       const vendorAccountEntry = /^\/vendor-account\?brand=[a-zA-Z0-9_-]{1,200}$/.test(liffStatePath);
-      if (liffTargetUrl && liffTargetUrl.origin === url.origin && (liffAllowedPaths.includes(liffTargetUrl.pathname) || welfareShopSettingsEntry || lotteryEntry || practiceEntry || vendorAccountEntry)) {
+      if (liffTargetUrl && liffTargetUrl.origin === url.origin && (liffAllowedPaths.includes(liffTargetUrl.pathname) || welfareShopSettingsEntry || lotteryEntry || practiceEntry || vendorAccountEntry || liffStatePath === lookupPath)) {
         return htmlResponse(buildLiffLandingHtml(liffStatePath), env);
       }
     }
@@ -4159,7 +4164,8 @@ async function handleLineDualWebhook(request, env, ctx) {
     note: "background child+mother forwarding scheduled",
   });
 
-  const lifeInfoForward = partitionLifeInfoForwardPayload(rawBody, Boolean(channelSecret), isWelfareShopEvent);
+  const receivedAt = Date.now();
+  const lifeInfoForward = partitionLifeInfoForwardPayload(rawBody, Boolean(channelSecret), event => isWelfareShopEvent(event) || isLookupEvent(event, receivedAt));
   const vendorForward = partitionVendorBindingPayload(lifeInfoForward.body, Boolean(channelSecret));
   const vendorQrForward = partitionVendorQrForwardPayload(vendorForward.body, Boolean(channelSecret));
   const vendorBrandForward = partitionVendorBrandForwardPayload(vendorQrForward.body, Boolean(channelSecret));
@@ -4170,7 +4176,7 @@ async function handleLineDualWebhook(request, env, ctx) {
     : signature;
   const backgroundTask = (async () => {
     try {
-      const childResult = await processLineChildPayload(rawBody, env, { ctx, deferReplies: false, origin: new URL(request.url).origin, signatureVerified: Boolean(channelSecret) });
+      const childResult = await processLineChildPayload(rawBody, env, { ctx, deferReplies: false, origin: new URL(request.url).origin, signatureVerified: Boolean(channelSecret), receivedAt });
       await storeWebhookIntake(env.DB, {
         route: "/line-webhook",
         rawBody,
@@ -4301,8 +4307,9 @@ async function processLineChildPayload(rawBody, env, options = {}) {
     const item = buildFastLineEvent(event);
     const lifeInfoLanguage = lifeInfoStationItemLanguage(item);
     const shopCommand = isWelfareShopCommand(item);
-    if (lifeInfoLanguage || shopCommand) {
-      const type = shopCommand ? "welfare_shop_entry" : "life_info_station";
+    const lookup = isLookupEvent(event, options.receivedAt);
+    if (lifeInfoLanguage || shopCommand || lookup) {
+      const type = lookup ? "activity_day_lookup" : shopCommand ? "welfare_shop_entry" : "life_info_station";
       lifeInfoItems.add(item);
       item.action = type;
       item.tags = Array.from(new Set([...(item.tags || []), type]));
@@ -4313,8 +4320,8 @@ async function processLineChildPayload(rawBody, env, options = {}) {
       } else if (options.signatureVerified === true && env.LINE_CHANNEL_ACCESS_TOKEN) {
         try {
           const liffLink = path => buildLiffUrl(env, path);
-          const employee = await lifeInfoEmployeeEligible(env.DB, item.LINE_user_id);
-          const message = shopCommand
+          const employee = !lookup && await lifeInfoEmployeeEligible(env.DB, item.LINE_user_id);
+          const message = lookup ? lookupMessage(liffLink) : shopCommand
             ? employee ? buildWelfareShopMessage(liffLink) : { type: "text", text: "員工福利專區限已綁定的在職員工使用。" }
             : buildLifeInfoStationMessage(lifeInfoLanguage, getPublicOrigin(env), liffLink, { employee });
           const lineResult = await replyLineMessages(env, item.replyToken, [message]);

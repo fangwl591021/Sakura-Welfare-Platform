@@ -94,7 +94,7 @@ async function searchFieldKinds(db, eventId) {
   }));
 }
 
-function searchSql(includeNativeName, includeRoster) {
+function searchSql(includeNativeName, includeRoster, statusOnly = false) {
   const field = "CASE WHEN f.type='object' THEN f.value ELSE '{}' END";
   const verified = includeRoster ? verifiedIdentitySql(includeNativeName, 'm.line_user_id IN (SELECT line_user_id FROM scoped)')
     : `SELECT NULL AS line_user_id, '' AS employee_no, '' AS employee_name, '' AS native_name, '' AS nationality WHERE 0`;
@@ -124,7 +124,23 @@ function searchSql(includeNativeName, includeRoster) {
         WHEN trim(v.employee_name) GLOB '*[㐀-鿿][OＯ○〇●*＊0][㐀-鿿]*' THEN '' ELSE trim(v.employee_name) END,''),
         NULLIF(h.recorded_name,''),r.display_name,'') AS search_name
       FROM scoped r LEFT JOIN verified v ON v.line_user_id=r.line_user_id LEFT JOIN historical h ON h.id=r.id)
-    SELECT * FROM enriched WHERE instr(lower(search_name),lower(?))>0 OR instr(lower(search_no),lower(?))>0`;
+    ${statusOnly ? `SELECT e.checkin_id IS NOT NULL AS checked_in FROM enriched e
+      LEFT JOIN historical h ON h.id=e.id CROSS JOIN (SELECT lower(?) AS term)
+      WHERE lower(e.search_no)=term OR lower(trim(e.verified_chinese))=term OR lower(trim(e.verified_native))=term
+        OR (COALESCE(e.verified_no,'')='' AND lower(h.recorded_name)=term)
+      LIMIT 2` : 'SELECT * FROM enriched WHERE instr(lower(search_name),lower(?))>0 OR instr(lower(search_no),lower(?))>0'}`;
+}
+
+// Exact matches only. Never expose roster fields, LINE nicknames or the number of namesakes.
+export async function readExactAttendanceStatus(db, eventId, keyword) {
+  if (!keyword.trim()) throw new Error('Missing attendance keyword');
+  const kinds = await searchFieldKinds(db, eventId);
+  const read = async (native, roster = true) => {
+    const { results } = await db.prepare(searchSql(native, roster, true)).bind(eventId, kinds, keyword.trim()).all();
+    if (results.length > 1) return { ambiguous: true };
+    return { registered: results.length === 1, checkedIn: Boolean(results[0]?.checked_in) };
+  };
+  return withRosterSchema(native => read(native), () => read(false, false));
 }
 
 // The caller has already authorized this event. Both search and pagination are

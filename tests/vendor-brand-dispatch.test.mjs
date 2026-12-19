@@ -158,7 +158,7 @@ test('actual explicit unverified and cross-brand commands are owned without lega
 
 test('actual child dispatcher claims one token for brand selection and never falls through after uncertain reply', async t => {
   const db = setup(t), f = dispatcher(db), logs = []; let attempts = 0;
-  const deps = { redactVendorBindingPayload: value => value, lifeInfoStationItemLanguage: () => '', isWelfareShopCommand: () => false, isVendorBindingCommand: () => false, isMotherOnlyLineKeyword: () => false,
+  const deps = { redactVendorBindingPayload: value => value, lifeInfoStationItemLanguage: () => '', isWelfareShopCommand: () => false, isLookupEvent: () => false, isVendorBindingCommand: () => false, isMotherOnlyLineKeyword: () => false,
     isVendorBranchQrChatCandidate, isVendorBrandChatCandidate, getPublicOrigin: () => origin, buildFastLineEvent: ev => ({ ...ev, activitySignatureVerified: false }),
     storeLineWebhookEvent: async () => logs.push('event'), storeLineThreadMessage: async () => logs.push('thread'),
     maybeHandleLineDashboardCommand: async (_db, _env, ev) => { attempts++; await f.run(ev); throw Error('provider accepted, acknowledgement lost'); },

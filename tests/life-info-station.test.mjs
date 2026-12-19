@@ -7,6 +7,7 @@ import {isVendorBindingCommand,hasVendorBindingPayload,redactVendorBindingBody,r
 import {isVendorBranchQrChatCandidate, partitionVendorQrForwardPayload} from '../src/vendor-branch-qr-chat.js';
 import {isVendorBrandChatCandidate, partitionVendorBrandForwardPayload} from '../src/vendor-brand-chat.js';
 import {buildWelfareShopMessage, isWelfareShopCommand, isWelfareShopEvent} from '../src/welfare-shop-chat.js';
+import {isLookupEvent,lookupMessage,cutoff} from '../src/activity-day-lookup.js';
 import {
   LIFE_INFO_STATION_COMMANDS, lifeInfoStationLanguage, lifeInfoStationItemLanguage, lifeInfoEmployeeEligible,
   buildLifeInfoStationMessage, partitionLifeInfoForwardPayload, signLifeInfoForwardPayload,
@@ -48,7 +49,8 @@ function harness({ replyFailure = '', db = false, member = null, memberReadFailu
   const context = {
     crypto, TextEncoder, Uint8Array, btoa, URL, Request, Response,
     lifeInfoStationItemLanguage, lifeInfoEmployeeEligible, buildLifeInfoStationMessage, partitionLifeInfoForwardPayload, signLifeInfoForwardPayload,
-    buildWelfareShopMessage, isWelfareShopCommand, isWelfareShopEvent,
+    buildWelfareShopMessage, isWelfareShopCommand, isWelfareShopEvent, isLookupEvent, lookupMessage,
+    Date: class extends Date { static now() { return cutoff - 60000; } },
     isVendorBindingCommand,hasVendorBindingPayload,redactVendorBindingBody,redactVendorBindingPayload,partitionVendorBindingPayload,
     isVendorBranchQrChatCandidate, partitionVendorQrForwardPayload, isVendorBrandChatCandidate, partitionVendorBrandForwardPayload,
     claimVendorLineEvent: async (_db,id,verified)=>{if(claimGate)await claimGate;if(claimFailure)throw Error('synthetic claim failure');if(!verified || !id || claims.has(id))return false;claims.add(id);return true;},
@@ -90,6 +92,18 @@ function harness({ replyFailure = '', db = false, member = null, memberReadFailu
   return { send, replies, forwards, stored, storedPayloads, bindings, detections, repairs, memberReads };
 }
 
+test('ss private lookup owns one reply, no membership gate, other events still forwarded', async()=>{
+  const f=harness({db:true}), query=event(' ss ','lookup'), other=event('會員分享','other');
+  await f.send([query,structuredClone(query),other],{secondary:true});
+  assert.equal(f.replies.length,1);
+  assert.deepEqual(f.replies[0].messages[0].contents.footer.contents[0].action,
+    {type:'uri',label:'活動出席查詢',uri:'https://liff.line.me/test-liff/activity-attendance-lookup'});
+  assert.deepEqual(f.memberReads,[]);
+  assert.equal(f.forwards.length,3);
+  for(const forward of f.forwards)assert.deepEqual(JSON.parse(forward.body).events,[other]);
+  assert.equal(isLookupEvent(query,cutoff),false);
+  assert.equal(isLookupEvent(event('ss','two','group'),cutoff-1),false);
+});
 test('signed mixed binding and life-info batch owns reply once and never stores code',async()=>{
   const f=harness({db:true}),secretCode='V-'+'b'.repeat(24),binding=event(secretCode,'binding');binding.source.userId='U'+'1'.repeat(32);
   const result=await f.send([event(LIFE_INFO_STATION_COMMANDS.zh),binding],{secondary:true});

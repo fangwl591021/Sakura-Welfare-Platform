@@ -116,7 +116,7 @@ test('QR home returns the existing role dashboard with one reply and does not re
 test('actual child dispatch claims home token once and never falls through after uncertain reply result',async()=>{
  const db=fixture(),replies=[],logs=[];let attempts=0;try{
   const runDashboard=dispatcher(db,replies,'admin');
-  const deps={redactVendorBindingPayload:v=>v,lifeInfoStationItemLanguage:()=>'',isWelfareShopCommand:()=>false,isVendorBindingCommand:()=>false,isMotherOnlyLineKeyword:()=>false,isVendorBranchQrChatCandidate,isVendorBrandChatCandidate,getPublicOrigin:()=>origin,
+  const deps={redactVendorBindingPayload:v=>v,lifeInfoStationItemLanguage:()=>'',isWelfareShopCommand:()=>false,isLookupEvent:()=>false,isVendorBindingCommand:()=>false,isMotherOnlyLineKeyword:()=>false,isVendorBranchQrChatCandidate,isVendorBrandChatCandidate,getPublicOrigin:()=>origin,
    buildFastLineEvent:ev=>({...ev,activitySignatureVerified:false}),storeLineWebhookEvent:async()=>logs.push('event'),storeLineThreadMessage:async()=>logs.push('thread'),
    maybeHandleLineDashboardCommand:async(_db,_env,ev)=>{attempts++;await runDashboard(ev);throw Error('reply accepted, acknowledgement unavailable')},
    maybeHandleRichMenuChat:async()=>{throw Error('home cannot fall through to another reply owner')},
