@@ -1055,6 +1055,19 @@ const welfareWorker = {
 
     if (request.method === "GET" && url.pathname === "/admin-api/activity-checkin") {
       if (!DB) return corsJson({ success: false, message: "D1 binding DB is not configured." });
+      if (url.searchParams.get("view") === "attendance_list") {
+        const eventId = url.searchParams.get("event_id");
+        const headers = { "Cache-Control": "private, no-store" };
+        if (!eventId || eventId.length > 100 || !await editorCanReadEvent(DB, activityManagerActor, eventId)) {
+          return Response.json({success:false,message:"無法查看此活動的簽到名單。"}, {status:403,headers});
+        }
+        const {results} = await DB.prepare(`SELECT line_user_id, display_name, checked_at, COUNT(*) OVER() AS total
+          FROM welfare_activity_checkins WHERE event_id=? ORDER BY checked_at DESC, id DESC LIMIT 500`).bind(eventId).all();
+        const identities = await readActivityRosterIdentities(DB, results);
+        const attendance = results.map(({line_user_id, display_name, checked_at}) =>
+          ({line_user_id, display_name, checked_at, ...identities.get(line_user_id)}));
+        return Response.json({success:true,event_id:eventId,checkin_count:results[0]?.total || 0,attendance}, {headers});
+      }
       if (url.searchParams.get("view") === "lottery_picker") {
         const scope = activityScopeSql(activityManagerActor);
         const rows = await DB.prepare(`

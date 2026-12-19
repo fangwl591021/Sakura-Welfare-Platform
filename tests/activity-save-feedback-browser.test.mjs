@@ -123,6 +123,7 @@ test('roster searches names and employee numbers without changing activity total
         { id: 'two', employee_name: '測試小華', employee_no: '000456', display_name: 'LINE B', schema,
           answers: { employee_name: '測試小華', employee_no: '000456' }, created_at: '2026-01-02T00:00:00Z', checked_in: false }
       ];
+      let attendanceReads = 0;
       page.on('pageerror', error => errors.push(error.message));
       await page.addInitScript(() => localStorage.setItem('sakura_admin_session', '{"token":"synthetic"}'));
       await page.route('**/*', async route => {
@@ -131,6 +132,12 @@ test('roster searches names and employee numbers without changing activity total
         if (url.pathname === '/activity-checkin-admin') return route.fulfill({ contentType: 'text/html;charset=utf-8', body: html });
         if (url.pathname === '/admin-api/activity-checkin') {
           assert.equal(request.method(), 'GET');
+          if (url.searchParams.get('view') === 'attendance_list') {
+            assert.equal(url.searchParams.get('event_id'),event.id);
+            attendanceReads++;
+            return route.fulfill({json:{success:true,event_id:event.id,checkin_count:1,
+              attendance:[{employee_name:'簽到測試'+attendanceReads, nationality:'台灣',checked_at:'2026-12-19',line_user_id:'synthetic'}]}});
+          }
           return route.fulfill({ json: { success: true, events: [event], selected_event_id: event.id,
             attendance: [], summary: { event_total: 1, active_total: 1, checkin_total: 0 } } });
         }
@@ -151,8 +158,15 @@ test('roster searches names and employee numbers without changing activity total
         return route.fulfill({ status: 204 });
       });
       try {
+        await page.clock.install();
         await page.goto(pageUrl);
         await page.locator('#af-roster-count').filter({ hasText: '51 筆' }).waitFor();
+        await page.locator('#af-attendance-refresh').click();
+        await page.locator('#attendanceRows').filter({hasText:'簽到測試1'}).waitFor();
+        assert.match(await page.locator('#af-attendance-count').innerText(),/1 筆/);
+        await page.clock.fastForward(15000);
+        await page.locator('#attendanceRows').filter({hasText:'簽到測試2'}).waitFor();
+        assert.match(await page.locator('#af-attendance-time').innerText(),/最後更新/);
         await page.locator('#af-roster-open').click();
         const input = page.locator('#af-roster-keyword'), results = page.locator('#af-responses');
         await page.waitForFunction(() => document.querySelectorAll('#af-responses .af-response-row').length === 50);

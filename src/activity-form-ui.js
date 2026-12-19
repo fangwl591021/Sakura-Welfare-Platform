@@ -740,6 +740,47 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     resumeActivity();
   });
   window.addEventListener("message",event=>{if(event.origin===location.origin&&event.source===adminShell()&&event.data?.type==="sakura-admin-session-ready")resumeActivity();});
+  const attendanceRefresh = $af("af-attendance-refresh"), attendanceTime = $af("af-attendance-time");
+  let attendanceRequest = 0;
+  function attendanceUpdated() {
+    attendanceTime.textContent = "最後更新 " + new Date().toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}) + "（台北）";
+  }
+  async function refreshAttendance() {
+    const id = state.selected;
+    if (!id || attendanceRefresh.disabled || document.hidden || !attendanceRefresh.getClientRects().length) return;
+    const request = ++attendanceRequest;
+    attendanceRefresh.disabled = true;
+    try {
+      const data = await window.api("/admin-api/activity-checkin?view=attendance_list&event_id=" + encodeURIComponent(id), {cache:"no-store"});
+      if (request !== attendanceRequest || state.selected !== id || data.event_id !== id) return;
+      const body = $af("attendanceRows");
+      const rows = data.attendance.map(entry => {
+        const row = node("tr");
+        for (const value of [entry.employee_name || entry.display_name || "LINE 使用者",entry.nationality || "未提供",entry.checked_at,entry.line_user_id]) row.append(node("td",value));
+        return row;
+      });
+      if (!rows.length) {
+        const row = node("tr");
+        row.append(node("td","尚無簽到紀錄。",{colspan:"4",class:"empty"})); rows.push(row);
+      }
+      body.replaceChildren(...rows);
+      state.attendance = data.attendance;
+      const event = state.events.find(entry => entry.id === id);
+      if (event) event.checkin_count = data.checkin_count;
+      $af("af-attendance-count").textContent = attendanceLabel(data.checkin_count, data.attendance.length);
+      attendanceUpdated();
+    } catch (error) {
+      if (request === attendanceRequest && state.selected === id) attendanceTime.textContent = "更新失敗，請重試。" + (error.message || "");
+    } finally {
+      if (request === attendanceRequest) attendanceRefresh.disabled = !state.selected;
+    }
+  }
+  attendanceRefresh.onclick = refreshAttendance;
+  window.setInterval(refreshAttendance, 15000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshAttendance(); });
+  function attendanceLabel(total, shown) {
+    return "（" + total + " 筆" + (total > shown ? "；顯示最近 " + shown + " 筆" : "") + "）";
+  }
   function syncEvents() {
     const rows = state.events || [];
     select.replaceChildren(node("option", "選擇活動", { value: "" }), ...rows.map(e => node("option", e.title, { value: e.id })));
@@ -749,7 +790,10 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     registrationEntry();
     const displayedAttendance = (state.attendance || []).length;
     const attendanceCount = Number(rows.find(row => row.id === state.selected)?.checkin_count ?? displayedAttendance);
-    $af("af-attendance-count").textContent = state.selected ? "（" + attendanceCount + " 筆" + (attendanceCount > displayedAttendance ? "；顯示最近 " + displayedAttendance + " 筆" : "") + "）" : "";
+    $af("af-attendance-count").textContent = state.selected ? attendanceLabel(attendanceCount,displayedAttendance) : "";
+    attendanceRequest++;
+    attendanceRefresh.disabled = !state.selected;
+    if (!state.selected) attendanceTime.textContent = "";
     loadRoster(state.selected);
     if (!busy && !dirty && state.selected && state.selected !== eventId) loadForm(state.selected);
   }
@@ -778,7 +822,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
       ...options, signal: options.signal || AbortSignal.timeout(35000),
       headers: { ...options.headers, ...await headers() }
     });
-    if ((options.method || 'GET').toUpperCase() === 'GET' && new URL(path,location.origin).pathname === '/admin-api/activity-checkin') editorSections.update(result);
+    if ((options.method || 'GET').toUpperCase() === 'GET' && new URL(path,location.origin).pathname === '/admin-api/activity-checkin' && Array.isArray(result.events)) editorSections.update(result);
     return result;
   };
   window.load = async id => {
@@ -794,6 +838,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     for (const key of ["stEvents", "stActive", "stCheckins"]) $af(key).textContent = "—";
     try {
       const result = await originalLoad(targetId);
+      if (state.selected) attendanceUpdated();
       if (pendingEventId && targetId === pendingEventId) {
         const row = state.events.find(event => event.id === pendingEventId);
         if (!row) throw new Error("找不到指定的活動草稿，請從活動列表總覽重新開啟。");
@@ -1050,7 +1095,7 @@ export function decorateActivityAdminHtml(html) {
     .replace('<div id="qrPanel"', registrationPanel + '<div id="qrPanel"')
     .replace(/<table><thead><tr><th>活動<\/th>[\s\S]*?<tbody id="eventRows"><\/tbody><\/table>/, table => '<details id="af-event-list" class="af-event-list"><summary><span class="af-list-title">活動清單</span><span class="af-list-action"><span class="af-list-open">展開清單</span><span class="af-list-close">收合清單</span><span class="af-list-chevron" aria-hidden="true"></span></span></summary><div class="af-event-list-scroll">' + table + '</div></details>')
     .replace('<img id="qrImg"', '<h3 class="af-checkin-heading">活動簽到 QR 與網址</h3><img id="qrImg"')
-    .replace('<h2>出席名單</h2>', activityLotteryPanel + rosterPanel + '<h2 id="af-attendance-heading">已簽到名單 <span id="af-attendance-count"></span></h2>')
+    .replace('<h2>出席名單</h2>', activityLotteryPanel + rosterPanel + '<h2 id="af-attendance-heading" style="flex-wrap:wrap;gap:8px">已簽到名單 <span id="af-attendance-count"></span> <button type="button" id="af-attendance-refresh" disabled>立即重整</button> <small style="font-size:14px;font-weight:400">每 15 秒自動更新 · <span id="af-attendance-time"></span></small></h2>')
     .replace("<h1>活動簽到管理</h1>", '<h1>活動簽到管理</h1><a class="btn ae-management-only" href="/activity-checkin-admin?view=quick">快速建立</a><a class="btn" href="/activity-checkin-admin?view=practice">獨立測試</a><a href="#af-section">報名自填欄位</a>')
     .replace("</main>", panel + "</main>")
     .replace("</body>", rosterDrawer + activityLotteryDialog + "<script>(" + installActivityFormEditor + ")(" + activityFormWidgets + "," + installActivityImport + "," + installActivityCover + "," + activityEditorSections + "," + installActivityLottery + ");</script></body>")))
