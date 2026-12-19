@@ -65,7 +65,7 @@ import { handlePrivateVendorContracts, hasUpdatedVendorContract } from "./vendor
 import { decorateVendorPrivateContractHtml } from "./vendor-private-contracts-ui.js";
 import { createWorkspaceActivityRuntime, handleWorkspaceAgentTurn } from "./workspace/workspace-agent-entry-handler.js";
 import { canRegisterForActivity, isRestrictedActivity, readActivityEmployeeNo, readActivityEmployeeNationality, restrictedAudienceLabel, validateRestrictedAudience } from "./activity-audience.js";
-import { readActivityRosterIdentities } from "./activity-roster-identity.js";
+import { readActivityPartyTotals, readActivityRosterIdentities } from "./activity-roster-identity.js";
 import { installActivityAudiencePicker } from "./activity-audience-ui.js";
 import { handleActivityFormRequest, authorizeActivityFormAdmin } from "./activity-form-service.js";
 import { handleActivityLottery } from "./activity-lottery.js";
@@ -1066,7 +1066,8 @@ const welfareWorker = {
         const identities = await readActivityRosterIdentities(DB, results);
         const attendance = results.map(({line_user_id, display_name, checked_at}) =>
           ({line_user_id, display_name, checked_at, ...identities.get(line_user_id)}));
-        return Response.json({success:true,event_id:eventId,checkin_count:results[0]?.total || 0,attendance}, {headers});
+        const partyTotals = await readActivityPartyTotals(DB, eventId);
+        return Response.json({success:true,event_id:eventId,checkin_count:results[0]?.total || 0,attendance,party_totals:partyTotals}, {headers});
       }
       if (url.searchParams.get("view") === "lottery_picker") {
         const scope = activityScopeSql(activityManagerActor);

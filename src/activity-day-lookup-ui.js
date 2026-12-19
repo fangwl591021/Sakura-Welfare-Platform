@@ -18,7 +18,7 @@ article{padding:14px 0;border-top:1px solid #e1e7ef}strong{font-size:21px;color:
 </style></head><body><main><header>櫻Joy聖誕夜<button id="close">返回／關閉</button></header>
 <section><h1>活動出席查詢</h1><p>12 月 19 日 18:00 截止（台北時間）</p>
 ${open ? `<div id="summary" hidden><header>出席人數<button id="refresh" type="button">更新人數</button></header>
-<small>含本人及家屬，依報名員工國籍歸類。</small><table><thead><tr><th>國籍別</th><th>應到</th><th>實到</th></tr></thead><tbody></tbody></table><small id="summary-note" role="status"></small></div>
+<small>人數含本人及家屬，依報名員工國籍歸類。</small><table><thead><tr><th>國籍別</th><th>應到人數</th><th>實到人數</th></tr></thead><tbody></tbody></table><div id="record-counts"></div><small id="summary-note" role="status"></small></div>
 <form hidden><label for="keyword">姓名或工號</label><input id="keyword" placeholder="部分中文姓名、外籍本名或完整工號" autocomplete="off" maxlength="100" enterkeyhint="search" required>
 <div><button type="submit">查詢</button><button type="reset">清除</button></div></form>` : ''}
 <div id="result" role="status" aria-live="polite">${open ? '正在確認 LINE 身分…' : '活動出席查詢已結束。'}</div></section></main>
@@ -35,27 +35,30 @@ let closed=false, seq=0;
 const summary=document.getElementById('summary'), refresh=document.getElementById('refresh'), note=document.getElementById('summary-note'), rows=summary.querySelector('tbody');
 function expire(){closed=true;seq++;summary.hidden=true;rows.replaceChildren();form.hidden=true;input.value='';result.textContent='活動出席查詢已結束。';}
 async function loadTotals(){
-  if(closed||refresh.disabled)return;
+  if(closed||refresh.disabled||summary.hidden||document.hidden)return;
   refresh.disabled=true;note.textContent='正在更新…';
   try{
-    const res=await fetch('/api${lookupPath}',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Line-Id-Token':liff.getIDToken()||''},body:JSON.stringify({action:'summary'})});
+    const res=await fetch('/api${lookupPath}',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Line-Id-Token':liff.getIDToken()||''},body:JSON.stringify({action:'summary'}),signal:AbortSignal.timeout(12000)});
     if(closed||res.status===410||performance.now()>=deadline)return expire();
     if(!res.ok)throw Error();
     const totals=await res.json();
     if(closed)return;
     rows.replaceChildren();
-    for(const [key,label] of [['domestic','本國'],['foreign','外籍'],['unknown','國籍待確認']]){
+    for(const [key,label] of [['total','總計'],['domestic','本國'],['foreign','外籍'],['unknown','國籍待確認']]){
       const group=totals[key];
       if(key==='unknown'&&!group.expected&&!group.arrived)continue;
       const tr=rows.insertRow();
       for(const value of [label,group.expected,group.arrived])tr.insertCell().textContent=value;
     }
     const time=new Date().toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
-    note.textContent='更新時間 '+time+(totals.missingExpected||totals.missingArrived?'。部分紀錄缺少人數，尚待核對（報名 '+totals.missingExpected+' 筆、簽到 '+totals.missingArrived+' 筆）。':'');
-  }catch{rows.replaceChildren();note.textContent='人數載入失敗，請按「更新人數」重試。';}
+    document.getElementById('record-counts').textContent='報名 '+totals.registrations+' 筆｜已簽到 '+totals.checkedIn+' 筆｜未簽到 '+(totals.registrations-totals.checkedIn)+' 筆';
+    note.textContent='每 15 秒自動更新｜更新時間 '+time+(totals.missingExpected||totals.missingArrived?'。部分紀錄缺少人數，尚待核對（報名 '+totals.missingExpected+' 筆、簽到 '+totals.missingArrived+' 筆）。':'');
+  }catch{if(!closed)note.textContent='更新失敗，請按「更新人數」重試。';}
   finally{refresh.disabled=false;}
 }
 refresh.onclick=loadTotals;
+setInterval(loadTotals,15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadTotals();});
 const deadline=performance.now()+${cutoff-now};
 setTimeout(expire,Math.max(0,deadline-performance.now()));
 function clearResult(){seq++;submit.disabled=false;if(!closed) result.replaceChildren();}

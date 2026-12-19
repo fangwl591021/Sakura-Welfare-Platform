@@ -54,7 +54,7 @@ export async function queryAttendance(request, env, verifyLine, clock = Date.now
     const user = await verifyLine(env, token);
     if (!user?.lineUserId) return send({ message: '無法確認 LINE 身分，請從聊天室重新開啟。' }, 401);
     if (!lookupOpen(clock())) return expired();
-    if (limited(user.lineUserId, clock())) return send({ message: '查詢次數過多，請稍後再試。' }, 429);
+    if (limited((summary ? 'summary:' : 'search:') + user.lineUserId, clock())) return send({ message: '查詢次數過多，請稍後再試。' }, 429);
     const event = await env.DB.prepare("SELECT id FROM welfare_activity_events WHERE id=? AND status='active' AND substr(start_at,1,10)='2026-12-19'").bind(eventId).first();
     if (!event) return send({ message: '目前未開放查詢。' }, 404);
     const result = summary ? await readActivityPartyTotals(env.DB, event.id) : await readAttendanceStatus(env.DB, event.id, keyword);

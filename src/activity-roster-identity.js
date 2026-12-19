@@ -42,13 +42,13 @@ function identityDisplay(row) {
 
 export async function readActivityPartyTotals(db, eventId) {
   const verified = verifiedIdentitySql(false, 'm.line_user_id IN (SELECT line_user_id FROM welfare_activity_registrations WHERE event_id=?)');
-  const { results } = await db.prepare(`WITH verified AS (${verified})
-    SELECT r.schema_json, r.answers_json, c.id AS checkin_id, c.raw_payload, verified.nationality
-    FROM welfare_activity_registrations r LEFT JOIN verified ON verified.line_user_id=r.line_user_id
+  const read = (withRoster) => db.prepare(`SELECT r.schema_json, r.answers_json, c.id AS checkin_id, c.raw_payload, ${withRoster ? 'verified.nationality' : 'NULL AS nationality'}
+    FROM welfare_activity_registrations r ${withRoster ? 'LEFT JOIN (' + verified + ') verified ON verified.line_user_id=r.line_user_id' : ''}
     LEFT JOIN welfare_activity_checkins c ON c.event_id=r.event_id AND c.line_user_id=r.line_user_id
-    WHERE r.event_id=?`).bind(eventId,eventId).all();
+    WHERE r.event_id=?`).bind(...(withRoster ? [eventId,eventId] : [eventId])).all();
+  const { results } = await withRosterSchema(() => read(true), () => read(false));
   const group = () => ({ expected: 0, arrived: 0 });
-  const totals = { domestic: group(), foreign: group(), unknown: group(), missingExpected: 0, missingArrived: 0 };
+  const totals = { domestic: group(), foreign: group(), unknown: group(), total: group(), registrations: results.length, checkedIn: 0, missingExpected: 0, missingArrived: 0 };
   for (const row of results) {
     const nationality = (row.nationality || '').trim();
     const bucket = !nationality || ['未知','未提供','不詳','未確認'].includes(nationality) ? totals.unknown
@@ -57,9 +57,14 @@ export async function readActivityPartyTotals(db, eventId) {
     if (expected.kind === 'count') bucket.expected += expected.count;
     else totals.missingExpected++;
     if (!row.checkin_id) continue;
+    totals.checkedIn++;
     const arrived = storedAttendanceCount(row.raw_payload);
     if (arrived === null) totals.missingArrived++;
     else bucket.arrived += arrived;
+  }
+  for (const bucket of [totals.domestic,totals.foreign,totals.unknown]) {
+    totals.total.expected += bucket.expected;
+    totals.total.arrived += bucket.arrived;
   }
   return totals;
 }

@@ -532,10 +532,15 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
       $af("af-roster-preview").textContent = $af("af-roster-event").textContent;
       $af("af-roster-status").textContent = result.registration_count ? "" : "尚無報名紀錄。";
       const downloads = node("div"); rosterActions(downloads, id); $af("af-responses").append(downloads);
-      if (Number.isSafeInteger(result.checked_in_count) && Number.isSafeInteger(result.not_checked_in_count)) {
+      if (result.party_totals) {
+        const records = node("p", "", { class:"af-attendance-summary", id:"af-live-records" });
+        const people = node("p", "", { class:"af-attendance-summary", id:"af-live-party" });
+        $af("af-responses").append(records, people);
+        showPartyTotals(result.party_totals);
+      } else if (Number.isSafeInteger(result.checked_in_count) && Number.isSafeInteger(result.not_checked_in_count)) {
         $af("af-responses").append(node("p", "報名 " + result.registration_count + " 筆｜已簽到 " + result.checked_in_count + " 筆｜未簽到 " + result.not_checked_in_count + " 筆", { class: "af-attendance-summary", role: "status" }));
       }
-      if (Number.isSafeInteger(result.attendance_people) && Number.isSafeInteger(result.attendance_unknown)) {
+      if (!result.party_totals && Number.isSafeInteger(result.attendance_people) && Number.isSafeInteger(result.attendance_unknown)) {
         $af("af-responses").append(node("p", "已記錄實到 " + result.attendance_people + " 人" + (result.attendance_unknown ? "｜另有 " + result.attendance_unknown + " 筆簽到未記錄人數" : ""), { class: "af-attendance-summary", role: "status" }));
       }
       const nameOf = entry => entry.employee_name || entry.recorded_employee_name || entry.display_name || "LINE 會員";
@@ -783,6 +788,15 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
   window.addEventListener("message",event=>{if(event.origin===location.origin&&event.source===adminShell()&&event.data?.type==="sakura-admin-session-ready")resumeActivity();});
   const attendanceRefresh = $af("af-attendance-refresh"), attendanceTime = $af("af-attendance-time");
   let attendanceRequest = 0;
+  function showPartyTotals(totals) {
+    const label = "應到 " + totals.total.expected + " 人｜已記錄實到 " + totals.total.arrived + " 人（含家屬）";
+    const missing = totals.missingExpected || totals.missingArrived ? "｜人數待核對：報名 " + totals.missingExpected + " 筆、簽到 " + totals.missingArrived + " 筆" : "";
+    const heading = $af("af-party-headcount");
+    if (heading) heading.textContent = label + missing;
+    const records = $af("af-live-records"), people = $af("af-live-party");
+    if (records) records.textContent = "報名 " + totals.registrations + " 筆｜已簽到 " + totals.checkedIn + " 筆｜未簽到 " + (totals.registrations-totals.checkedIn) + " 筆";
+    if (people) people.textContent = label + missing;
+  }
   function attendanceUpdated() {
     attendanceTime.textContent = "最後更新 " + new Date().toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}) + "（台北）";
   }
@@ -794,6 +808,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     try {
       const data = await window.api("/admin-api/activity-checkin?view=attendance_list&event_id=" + encodeURIComponent(id), {cache:"no-store"});
       if (request !== attendanceRequest || state.selected !== id || data.event_id !== id) return;
+      if (data.party_totals) showPartyTotals(data.party_totals);
       const body = $af("attendanceRows");
       const rows = data.attendance.map(entry => {
         const row = node("tr");
@@ -823,6 +838,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     return "（" + total + " 筆" + (total > shown ? "；顯示最近 " + shown + " 筆" : "") + "）";
   }
   function syncEvents() {
+    $af("af-party-headcount").textContent = "";
     const rows = state.events || [];
     select.replaceChildren(node("option", "選擇活動", { value: "" }), ...rows.map(e => node("option", e.title, { value: e.id })));
     if (eventId && !rows.some(e => e.id === eventId)) { ++sequence; eventId = ""; ready = false; dirty = false; schema = { fields: [], rules: [] }; draw(); }
@@ -1139,7 +1155,7 @@ export function decorateActivityAdminHtml(html) {
     .replace('<div id="qrPanel"', registrationPanel + '<div id="qrPanel"')
     .replace(/<table><thead><tr><th>活動<\/th>[\s\S]*?<tbody id="eventRows"><\/tbody><\/table>/, table => '<details id="af-event-list" class="af-event-list"><summary><span class="af-list-title">活動清單</span><span class="af-list-action"><span class="af-list-open">展開清單</span><span class="af-list-close">收合清單</span><span class="af-list-chevron" aria-hidden="true"></span></span></summary><div class="af-event-list-scroll">' + table + '</div></details>')
     .replace('<img id="qrImg"', '<h3 class="af-checkin-heading">活動簽到 QR 與網址</h3><img id="qrImg"')
-    .replace('<h2>出席名單</h2>', activityLotteryPanel + rosterPanel + '<h2 id="af-attendance-heading" style="flex-wrap:wrap;gap:8px">已簽到名單 <span id="af-attendance-count"></span> <button type="button" id="af-attendance-refresh" disabled>立即重整</button> <small style="font-size:14px;font-weight:400">每 15 秒自動更新 · <span id="af-attendance-time"></span></small></h2>')
+    .replace('<h2>出席名單</h2>', activityLotteryPanel + rosterPanel + '<h2 id="af-attendance-heading" style="flex-wrap:wrap;gap:8px">已簽到名單 <span id="af-attendance-count"></span> <button type="button" id="af-attendance-refresh" disabled>立即重整</button> <small style="font-size:14px;font-weight:400">每 15 秒自動更新 · <span id="af-attendance-time"></span></small></h2><div id="af-party-headcount"></div>')
     .replace("<h1>活動簽到管理</h1>", '<h1>活動簽到管理</h1><a class="btn ae-management-only" href="/activity-checkin-admin?view=quick">快速建立</a><a class="btn" href="/activity-checkin-admin?view=practice">獨立測試</a><a href="#af-section">報名自填欄位</a>')
     .replace("</main>", panel + "</main>")
     .replace("</body>", rosterDrawer + activityLotteryDialog + "<script>(" + installActivityFormEditor + ")(" + activityFormWidgets + "," + installActivityImport + "," + installActivityCover + "," + activityEditorSections + "," + installActivityLottery + ");</script></body>")))

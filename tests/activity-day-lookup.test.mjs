@@ -100,7 +100,17 @@ test('Worker LIFF landing and mobile status flow, Enter, clear, name ambiguity, 
   const field=page.getByLabel('姓名或工號');
   await page.getByText('更新時間',{exact:false}).waitFor();
   const summaryRows=page.locator('#summary tbody tr');
-  assert.deepEqual(await summaryRows.allTextContents(),['本國43','外籍40','國籍待確認80']);
+  assert.deepEqual(await summaryRows.allTextContents(),['總計163','本國43','外籍40','國籍待確認80']);
+  await page.getByText('報名 4 筆｜已簽到 1 筆｜未簽到 3 筆').waitFor();
+  f.sqlite.exec("PRAGMA query_only=OFF");
+  f.sqlite.prepare("INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,checked_at,raw_payload) VALUES('more',?,'c','2026-12-19 15:16:00',?)").run(event,JSON.stringify({attendance_count:2}));
+  f.sqlite.exec("PRAGMA query_only=ON");
+  await page.clock.fastForward(15000);
+  await page.getByText('報名 4 筆｜已簽到 2 筆｜未簽到 2 筆').waitFor();
+  assert.deepEqual(await summaryRows.allTextContents(),['總計165','本國43','外籍40','國籍待確認82']);
+  const admin = await (await f.call('/admin-api/activity-form?event_id='+event)).json();
+  assert.deepEqual(admin.party_totals.total,{expected:16,arrived:5});
+  assert.equal(admin.checked_in_count,2);
   await page.getByRole('button',{name:'更新人數'}).click();
   await page.getByText('更新時間',{exact:false}).waitFor();
   await field.fill('甲');await field.press('Enter');
