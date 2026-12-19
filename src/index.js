@@ -87,7 +87,7 @@ import { flushWelfareShopTelegram } from "./welfare-shop-telegram.js";
 import { flushWelfareShopDirectorEmail } from "./welfare-shop-director-email.js";
 import { welfareShopHtml, welfareShopAdminHtml, welfareShopSettingsHtml, welfareShopPreviewHtml } from "./welfare-shop-ui.js";
 import { buildWelfareShopMessage, isWelfareShopCommand, isWelfareShopEvent } from "./welfare-shop-chat.js";
-import { lookupPath, isLookupEvent, lookupMessage, queryAttendance } from "./activity-day-lookup.js";
+import { isLookupEvent, lookupMessage, queryAttendance } from "./activity-day-lookup.js";
 import { lookupPage } from "./activity-day-lookup-ui.js";
 import { activityStoriesAdminHtml } from "./activity-stories-admin-ui.js";
 import { buildClubPageHtml } from "./club-ui.js";
@@ -359,8 +359,8 @@ const welfareWorker = {
     const BUCKET = env.R2_BUCKET;
     const DB = env.DB;
 
-    if (request.method === "GET" && url.pathname === lookupPath) return lookupPage(getLiffId(env));
-    if (url.pathname === "/api" + lookupPath) return queryAttendance(request, env, verifyActivityLineIdentity);
+    if (request.method === "GET" && url.pathname === "/activity-attendance-lookup") return lookupPage(getLiffId(env));
+    if (url.pathname === "/api/activity-attendance-lookup") return queryAttendance(request, env, verifyActivityLineIdentity);
 
     if (url.pathname === "/api/vendor-account") {
       return vendorRecovery(request,env,ctx,{origin:getPublicOrigin(env),verifyLine:verifyActivityLineIdentity});
@@ -571,7 +571,7 @@ const welfareWorker = {
       const lotteryEntry = liffTargetUrl?.pathname === "/editor-workspace" && liffStatePath === lotteryChatEntryPath;
       const practiceEntry = /^\/activity-checkin-admin\?view=practice&event_id=[A-Za-z0-9_-]{1,100}$/.test(liffStatePath);
       const vendorAccountEntry = /^\/vendor-account\?brand=[a-zA-Z0-9_-]{1,200}$/.test(liffStatePath);
-      if (liffTargetUrl && liffTargetUrl.origin === url.origin && (liffAllowedPaths.includes(liffTargetUrl.pathname) || welfareShopSettingsEntry || lotteryEntry || practiceEntry || vendorAccountEntry || liffStatePath === lookupPath)) {
+      if (liffTargetUrl && liffTargetUrl.origin === url.origin && (liffAllowedPaths.includes(liffTargetUrl.pathname) || welfareShopSettingsEntry || lotteryEntry || practiceEntry || vendorAccountEntry || liffStatePath === "/activity-attendance-lookup")) {
         return htmlResponse(buildLiffLandingHtml(liffStatePath), env);
       }
     }
