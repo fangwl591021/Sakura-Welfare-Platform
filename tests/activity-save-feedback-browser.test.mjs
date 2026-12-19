@@ -96,3 +96,113 @@ test('activity save shows failures beside the button and keeps the draft for ret
     await browser.close();
   }
 });
+
+test('roster searches names and employee numbers without changing activity totals', { timeout: 60000 }, async t => {
+  const response = await worker.fetch(new Request(pageUrl), {}, {});
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
+  try {
+    for (const width of [390, 1366]) await t.test(`viewport ${width}`, async () => {
+      const page = await browser.newPage({ viewport: { width, height: 750 } });
+      const requests = [], errors = [];
+      let releaseSlow, slowStarted;
+      const slowGate = new Promise(resolve => { releaseSlow = resolve; });
+      const slowSeen = new Promise(resolve => { slowStarted = resolve; });
+      const event = { id: 'event-test', title: '合成活動', status: 'active', audience_scope: '["employee"]' };
+      const schema = { version: 1, fields: [
+        { id: 'employee_name', label: '員工姓名', type: 'text' },
+        { id: 'employee_no', label: '工號', type: 'text' }
+      ], rules: [] };
+      const rows = [
+        ...Array.from({ length: 49 }, (_, i) => ({ id: 'extra-' + i, employee_name: '合成人員' + i,
+          employee_no: 'extra-' + i, display_name: 'Synthetic', schema, answers: {},
+          created_at: '2026-01-01T00:00:00Z', checked_in: false })),
+        { id: 'one', employee_name: '測試小明', employee_no: '000123', display_name: 'LINE A', schema,
+          answers: { employee_name: '測試小明', employee_no: '000123' }, created_at: '2026-01-01T00:00:00Z', checked_in: true, checked_at: '2026-01-01T01:00:00Z' },
+        { id: 'two', employee_name: '測試小華', employee_no: '000456', display_name: 'LINE B', schema,
+          answers: { employee_name: '測試小華', employee_no: '000456' }, created_at: '2026-01-02T00:00:00Z', checked_in: false }
+      ];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.addInitScript(() => localStorage.setItem('sakura_admin_session', '{"token":"synthetic"}'));
+      await page.route('**/*', async route => {
+        const request = route.request(), url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === '/activity-checkin-admin') return route.fulfill({ contentType: 'text/html;charset=utf-8', body: html });
+        if (url.pathname === '/admin-api/activity-checkin') {
+          assert.equal(request.method(), 'GET');
+          return route.fulfill({ json: { success: true, events: [event], selected_event_id: event.id,
+            attendance: [], summary: { event_total: 1, active_total: 1, checkin_total: 0 } } });
+        }
+        if (url.pathname === '/admin-api/activity-form') {
+          assert.equal(request.method(), 'GET');
+          assert.equal(request.headers().authorization, 'Bearer synthetic');
+          const keyword = url.searchParams.get('roster_keyword') || '';
+          requests.push(keyword);
+          if (keyword === '慢查') { slowStarted(); await slowGate; }
+          const matches = rows.filter(row => keyword === '慢查' ? row.id === 'one' : !keyword || row.employee_name.includes(keyword) || row.employee_no.includes(keyword));
+          const pages = Math.max(1, Math.ceil(matches.length / 50));
+          const currentPage = Math.min(Number(url.searchParams.get('roster_page') || 1), pages);
+          return route.fulfill({ json: { success: true, event, schema, revision: 1, registration_count: 51,
+            checked_in_count: 1, not_checked_in_count: 50, roster_revision: 'synthetic-revision',
+            roster_page: currentPage, roster_page_size: 50, roster_pages: pages, roster_match_count: matches.length,
+            registrations: matches.slice((currentPage - 1) * 50, currentPage * 50) } });
+        }
+        return route.fulfill({ status: 204 });
+      });
+      try {
+        await page.goto(pageUrl);
+        await page.locator('#af-roster-count').filter({ hasText: '51 筆' }).waitFor();
+        await page.locator('#af-roster-open').click();
+        const input = page.locator('#af-roster-keyword'), results = page.locator('#af-responses');
+        await page.waitForFunction(() => document.querySelectorAll('#af-responses .af-response-row').length === 50);
+        assert.equal(await results.locator('.af-response-row').count(), 50);
+        assert.equal(await results.locator('summary span').filter({ hasText: '測試小華' }).count(), 0);
+        await input.fill('小明');
+        await input.press('Enter');
+        await page.locator('#af-roster-match').filter({ hasText: '找到 1 筆' }).waitFor();
+        await results.locator('summary span').filter({ hasText: '測試小明' }).waitFor();
+        assert.equal(await results.locator('summary span').filter({ hasText: '測試小華' }).count(), 0);
+        assert.match(await page.locator('#af-roster-match').textContent(), /1/);
+        assert.match(await page.locator('#af-roster-dialog-count').textContent(), /51/);
+        assert.match(await results.textContent(), /000123/);
+        assert.match(await results.textContent(), /已簽到/);
+        assert.match(await results.locator('.af-attendance-summary').first().textContent(), /報名 51 筆.*已簽到 1 筆.*未簽到 50 筆/);
+        await input.fill('000456');
+        await page.locator('#af-roster-search-submit').click();
+        await results.locator('summary span').filter({ hasText: '測試小華' }).waitFor();
+        assert.equal(await results.locator('summary span').filter({ hasText: '測試小明' }).count(), 0);
+        assert.match(await results.textContent(), /000456/);
+        assert.match(await results.textContent(), /未簽到/);
+        await input.fill('沒有這個人');
+        await page.locator('#af-roster-search-submit').click();
+        await page.locator('#af-roster-match').filter({ hasText: '找不到符合' }).waitFor();
+        assert.equal(await results.locator('.af-response-row').count(), 0);
+        await page.locator('#af-roster-search-clear').click();
+        await results.locator('summary span').filter({ hasText: '測試小明' }).waitFor();
+        assert.equal(await input.inputValue(), '');
+        assert.equal(await results.locator('.af-response-row').count(), 50);
+        assert.deepEqual(requests.slice(-4), ['小明', '000456', '沒有這個人', '']);
+        await input.fill('慢查');
+        await input.press('Enter');
+        await slowSeen;
+        await input.fill('000456');
+        await page.locator('#af-roster-search-submit').click();
+        await results.locator('summary span').filter({ hasText: '測試小華' }).waitFor();
+        const slowResponse = page.waitForResponse(r => new URL(r.url()).searchParams.get('roster_keyword') === '慢查');
+        releaseSlow();
+        await (await slowResponse).finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await results.locator('summary span').filter({ hasText: '測試小華' }).count(), 1);
+        assert.equal(await results.locator('summary span').filter({ hasText: '測試小明' }).count(), 0);
+        assert.equal(await page.locator('#af-roster-dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+        assert.deepEqual(errors, []);
+      } finally {
+        releaseSlow();
+        await page.close();
+      }
+    });
+  } finally {
+    await browser.close();
+  }
+});

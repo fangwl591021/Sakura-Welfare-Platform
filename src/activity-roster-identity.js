@@ -1,12 +1,14 @@
-import { formatActivityRosterName } from './activity-roster-prefill.js';
+import { activityRosterFieldColumn, formatActivityRosterName } from './activity-roster-prefill.js';
 
-// Call only with rows already scoped to the activity the administrator can read.
-export async function readActivityRosterIdentities(db, rows) {
-  const ids = [...new Set(rows.map(row => row.line_user_id).filter(Boolean))];
-  if (!ids.length) return new Map();
-  const input = JSON.stringify(ids);
-  const lookup = includeNativeName => db.prepare(`SELECT m.line_user_id, r.employee_name, r.native_name, r.nationality
-    FROM json_each(?) ids JOIN welfare_members m ON m.line_user_id = ids.value
+const PAGE_SIZE = 50;
+const registrationColumns = `r.id, r.line_user_id, r.display_name, r.form_revision, r.schema_json, r.answers_json, r.created_at,
+  c.id AS checkin_id, c.checked_at, c.raw_payload AS checkin_payload`;
+const registrationFrom = `FROM welfare_activity_registrations r LEFT JOIN welfare_activity_checkins c
+  ON c.event_id=r.event_id AND c.line_user_id=r.line_user_id WHERE r.event_id = ?`;
+
+function verifiedIdentitySql(includeNativeName, scope) {
+  return `SELECT m.line_user_id, trim(m.employee_no) AS employee_no, r.employee_name, r.native_name, r.nationality
+    FROM welfare_members m
     JOIN (
       SELECT trim(employee_no) AS roster_no FROM welfare_members
       WHERE trim(employee_no) <> '' GROUP BY trim(employee_no) HAVING COUNT(*) = 1
@@ -17,20 +19,136 @@ export async function readActivityRosterIdentities(db, rows) {
       FROM employee_roster GROUP BY trim(employee_no) HAVING COUNT(*) = 1
     ) r ON r.roster_no = bound.roster_no
     WHERE m.status = 'active' AND m.bind_status = 'bound'
-      AND m.member_type IN ('employee','foreign_employee','manager')`).bind(input).all();
-  let result;
+      AND m.member_type IN ('employee','foreign_employee','manager') AND ${scope}`;
+}
+
+async function withRosterSchema(lookup, missingRoster) {
   try {
-    try { result = await lookup(true); }
+    try { return await lookup(true); }
     catch (error) {
       if (!/no such column:\s*(?:[\w]+\.)?native_name\b/i.test(String(error?.message || ''))) throw error;
-      result = await lookup(false);
+      return await lookup(false);
     }
   } catch (error) {
-    if (/no such table:\s*(?:main\.)?employee_roster\b/i.test(String(error?.message || ''))) return new Map();
+    if (/no such table:\s*(?:main\.)?employee_roster\b/i.test(String(error?.message || ''))) return missingRoster();
     throw error;
   }
-  return new Map(result.results.map(row => [row.line_user_id, {
-    employee_name: formatActivityRosterName(row.employee_name, row.native_name),
-    nationality: row.nationality?.trim() || ''
-  }]));
+}
+
+function identityDisplay(row) {
+  return { employee_name: formatActivityRosterName(row.employee_name, row.native_name), nationality: row.nationality?.trim() || '' };
+}
+
+async function readIdentityRows(db, rows) {
+  const ids = [...new Set(rows.map(row => row.line_user_id).filter(Boolean))];
+  if (!ids.length) return [];
+  const input = JSON.stringify(ids);
+  const result = await withRosterSchema(includeNativeName => db.prepare(verifiedIdentitySql(includeNativeName,
+    'm.line_user_id IN (SELECT value FROM json_each(?))')).bind(input).all(), () => ({ results: [] }));
+  return result.results;
+}
+
+// Call only with rows already scoped to the activity the administrator can read.
+export async function readActivityRosterIdentities(db, rows) {
+  return new Map((await readIdentityRows(db, rows)).map(row => [row.line_user_id, identityDisplay(row)]));
+}
+
+function historicalColumn(field) {
+  if (field?.showWhen) return null;
+  const column = activityRosterFieldColumn(field);
+  if (['employee_name', 'employee_no'].includes(column)) return column;
+  return ['text', 'textarea'].includes(field?.type) && typeof field.label === 'string' && field.label.trim() === '姓名' ? 'plain_name' : null;
+}
+
+function recordedIdentity(row) {
+  const schema = JSON.parse(row.schema_json), answers = JSON.parse(row.answers_json);
+  const fields = Array.isArray(schema?.fields) ? schema.fields : [];
+  const read = column => {
+    const matches = fields.filter(field => historicalColumn(field) === column);
+    if (matches.length !== 1) return '';
+    const value = answers?.[matches[0].id];
+    return typeof value === 'string' && value.trim().length <= (column === 'employee_no' ? 100 : 300) ? value.trim() : '';
+  };
+  return { employee_no: read('employee_no'), employee_name: fields.some(field => historicalColumn(field) === 'employee_name')
+    ? read('employee_name') : read('plain_name') };
+}
+
+function pageRow(row, identity) {
+  const recorded = recordedIdentity(row), verified = identity ? identityDisplay(identity) : {};
+  return { ...row, ...verified,
+    ...(identity?.employee_no || recorded.employee_no ? { employee_no: identity?.employee_no || recorded.employee_no } : {}),
+    ...(!verified.employee_name && recorded.employee_name ? { recorded_employee_name: recorded.employee_name } : {}) };
+}
+
+// Only field labels/types are discovered across this authorized event. Answers
+// stay in SQLite until the matching page (at most 50 registrations) is selected.
+async function searchFieldKinds(db, eventId) {
+  const field = "CASE WHEN f.type='object' THEN f.value ELSE '{}' END";
+  const result = await db.prepare(`SELECT DISTINCT json_extract(${field}, '$.label') AS label,
+    json_extract(${field}, '$.type') AS type FROM welfare_activity_registrations r,
+    json_each(CASE WHEN json_valid(r.schema_json) THEN r.schema_json ELSE '{}' END, '$.fields') f
+    WHERE r.event_id = ?`).bind(eventId).all();
+  return JSON.stringify(result.results.flatMap(field => {
+    const column = historicalColumn(field);
+    return column ? [{ ...field, column }] : [];
+  }));
+}
+
+function searchSql(includeNativeName, includeRoster) {
+  const field = "CASE WHEN f.type='object' THEN f.value ELSE '{}' END";
+  const verified = includeRoster ? verifiedIdentitySql(includeNativeName, 'm.line_user_id IN (SELECT line_user_id FROM scoped)')
+    : `SELECT NULL AS line_user_id, '' AS employee_no, '' AS employee_name, '' AS native_name, '' AS nationality WHERE 0`;
+  // The displayed name follows the same masked-name/native-name rules as the
+  // existing roster formatter, so a search result always has a visible name.
+  return `WITH scoped AS (SELECT ${registrationColumns} ${registrationFrom}),
+    kinds AS (SELECT json_extract(value,'$.label') AS label, json_extract(value,'$.type') AS type,
+      json_extract(value,'$.column') AS column_name FROM json_each(?)),
+    verified AS (${verified}),
+    historical_fields AS (
+      SELECT r.id, k.column_name, CASE WHEN a.type='text' AND length(trim(a.value)) <=
+        CASE WHEN k.column_name='employee_no' THEN 100 ELSE 300 END THEN trim(a.value) ELSE '' END AS answer
+      FROM scoped r JOIN json_each(CASE WHEN json_valid(r.schema_json) THEN r.schema_json ELSE '{}' END, '$.fields') f
+      JOIN kinds k ON k.label=json_extract(${field},'$.label') AND k.type=json_extract(${field},'$.type')
+      LEFT JOIN json_each(CASE WHEN json_valid(r.answers_json) THEN r.answers_json ELSE '{}' END) a ON a.key=json_extract(${field},'$.id')
+      WHERE f.type='object' AND COALESCE(json_type(${field},'$.showWhen'),'null')='null'),
+    historical AS (SELECT id,
+      CASE WHEN SUM(column_name='employee_no')=1 THEN MAX(CASE WHEN column_name='employee_no' THEN answer END) ELSE '' END AS recorded_no,
+      CASE WHEN SUM(column_name='employee_name')=1 THEN MAX(CASE WHEN column_name='employee_name' THEN answer END)
+        WHEN SUM(column_name='employee_name')=0 AND SUM(column_name='plain_name')=1 THEN MAX(CASE WHEN column_name='plain_name' THEN answer END)
+        ELSE '' END AS recorded_name FROM historical_fields GROUP BY id),
+    enriched AS (SELECT r.*, v.employee_no AS verified_no, v.employee_name AS verified_chinese,
+      v.native_name AS verified_native, v.nationality AS verified_nationality,
+      COALESCE(NULLIF(v.employee_no,''),h.recorded_no,'') AS search_no,
+      COALESCE(NULLIF(CASE WHEN trim(v.native_name)<>'' THEN CASE WHEN trim(v.employee_name)<>'' AND trim(v.employee_name)<>trim(v.native_name)
+        THEN trim(v.employee_name)||'（'||trim(v.native_name)||'）' ELSE trim(v.native_name) END
+        WHEN trim(v.employee_name) GLOB '*[㐀-鿿][OＯ○〇●*＊0][㐀-鿿]*' THEN '' ELSE trim(v.employee_name) END,''),
+        NULLIF(h.recorded_name,''),r.display_name,'') AS search_name
+      FROM scoped r LEFT JOIN verified v ON v.line_user_id=r.line_user_id LEFT JOIN historical h ON h.id=r.id)
+    SELECT * FROM enriched WHERE instr(lower(search_name),lower(?))>0 OR instr(lower(search_no),lower(?))>0`;
+}
+
+// The caller has already authorized this event. Both search and pagination are
+// read-only; searching never changes full-event statistics, exports or records.
+export async function readActivityRosterPage(db, eventId, keyword, requestedPage, total) {
+  if (!keyword) {
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE)), page = Math.min(requestedPage, pages);
+    const result = await db.prepare(`SELECT ${registrationColumns} ${registrationFrom}
+      ORDER BY r.created_at DESC, r.id DESC LIMIT ${PAGE_SIZE} OFFSET ?`).bind(eventId, (page - 1) * PAGE_SIZE).all();
+    const rows = result.results || [], identities = new Map((await readIdentityRows(db, rows)).map(row => [row.line_user_id, row]));
+    return { rows: rows.map(row => pageRow(row, identities.get(row.line_user_id))), matchCount: total, page, pages, pageSize: PAGE_SIZE };
+  }
+  const kinds = await searchFieldKinds(db, eventId);
+  const read = async (includeNativeName, includeRoster = true) => {
+    const sql = searchSql(includeNativeName, includeRoster), args = [eventId, kinds, keyword, keyword];
+    const count = await db.prepare(`SELECT COUNT(*) AS total FROM (${sql})`).bind(...args).first();
+    const matchCount = Number(count?.total || 0), pages = Math.max(1, Math.ceil(matchCount / PAGE_SIZE)), page = Math.min(requestedPage, pages);
+    const result = await db.prepare(`SELECT * FROM (${sql}) ORDER BY created_at DESC, id DESC LIMIT ${PAGE_SIZE} OFFSET ?`)
+      .bind(...args, (page - 1) * PAGE_SIZE).all();
+    return { rows: result.results.map(row => {
+      const { verified_no, verified_chinese, verified_native, verified_nationality, search_name, search_no, ...saved } = row;
+      return pageRow(saved, verified_no ? { employee_no: verified_no, employee_name: verified_chinese,
+        native_name: verified_native, nationality: verified_nationality } : null);
+    }), matchCount, page, pages, pageSize: PAGE_SIZE };
+  };
+  return withRosterSchema(includeNativeName => read(includeNativeName), () => read(false, false));
 }

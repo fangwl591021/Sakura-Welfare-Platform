@@ -203,6 +203,7 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
   let eventId = "", revision = 0, schema = { version: 1, fields: [], rules: [] };
   let dirty = false, busy = false, sequence = 0, ready = false;
   let rosterSequence = 0;
+  let rosterEventId = "", rosterKeyword = "";
   const editorSections = installSections(async id => {
     await window.load(id);
     const row = state.events.find(event => event.id === state.selected);
@@ -434,9 +435,12 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     if (!token) throw authRequired("無法取得 LINE 登入驗證，請重新登入。");
     return { "X-Line-Id-Token": token };
   }
-  async function api(data, selectedId = eventId, rosterPage = 1) {
+  async function api(data, selectedId = eventId, rosterPage = 1, keyword = "") {
     const h = await headers();
-    const response = await fetch("/admin-api/activity-form" + (data ? "" : "?event_id=" + encodeURIComponent(selectedId) + (rosterPage > 1 ? "&roster_page=" + rosterPage : "")), {
+    const params = new URLSearchParams({ event_id: selectedId });
+    if (rosterPage > 1) params.set("roster_page", rosterPage);
+    if (keyword) params.set("roster_keyword", keyword);
+    const response = await fetch("/admin-api/activity-form" + (data ? "" : "?" + params), {
       method: data ? "POST" : "GET", headers: { ...h, "Content-Type": "application/json" },
       ...(data ? { body: JSON.stringify(data) } : {}), signal: AbortSignal.timeout(35000)
     });
@@ -505,13 +509,24 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
     $af("af-roster-refresh").disabled = !id;
     return seq;
   }
+  const rosterSearch = $af("af-roster-search");
+  const rosterSearchControls = $af("af-roster-search-controls");
+  const rosterSearchInput = $af("af-roster-keyword");
   async function loadRoster(id, page = 1) {
-    const seq = resetRoster(id ? "正在載入報名名單..." : "請先選取活動。", id);
+    if (id !== rosterEventId) {
+      rosterEventId = id;
+      rosterKeyword = "";
+      rosterSearchInput.value = "";
+    }
+    const keyword = rosterKeyword;
+    const seq = resetRoster(!id ? "請先選取活動。" : keyword ? "正在查詢報名名單…" : "正在載入報名名單…", id);
+    rosterSearchControls.disabled = !id;
     if (!id) return;
     $af("af-roster-refresh").disabled = true;
     try {
-      const result = await api(undefined, id, page);
+      const result = await api(undefined, id, page, keyword);
       if (seq !== rosterSequence) return;
+      if (keyword && !Number.isSafeInteger(result.roster_match_count)) throw new Error("查詢結果暫時無法取得，請重試。");
       $af("af-roster-count").textContent = "（" + result.registration_count + " 筆）";
       $af("af-roster-dialog-count").textContent = $af("af-roster-count").textContent;
       $af("af-roster-preview").textContent = $af("af-roster-event").textContent;
@@ -523,14 +538,16 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
       if (Number.isSafeInteger(result.attendance_people) && Number.isSafeInteger(result.attendance_unknown)) {
         $af("af-responses").append(node("p", "已記錄實到 " + result.attendance_people + " 人" + (result.attendance_unknown ? "｜另有 " + result.attendance_unknown + " 筆簽到未記錄人數" : ""), { class: "af-attendance-summary", role: "status" }));
       }
+      const nameOf = entry => entry.employee_name || entry.recorded_employee_name || entry.display_name || "LINE 會員";
       const cancel = async (entry = null) => {
         if (seq !== rosterSequence || state.selected !== id) return;
         const title = result.event.title;
         const accepted = entry
-          ? window.confirm('取消「' + title + '」中「' + (entry.employee_name || entry.display_name || 'LINE 會員') + '」的報名？取消紀錄會保留，對方可重新報名。')
+          ? window.confirm('取消「' + title + '」中「' + nameOf(entry) + '」的報名？取消紀錄會保留，對方可重新報名。')
           : window.prompt('將取消「' + title + '」全部 ' + result.registration_count + ' 筆報名。取消紀錄會保留；已簽到者不會被取消。請輸入「取消全部」確認。') === '取消全部';
         if (!accepted) return;
-        const controls = [...$af("af-responses").querySelectorAll("button"), $af("af-roster-refresh")];
+        const controls = [...$af("af-responses").querySelectorAll("button"), $af("af-roster-refresh"), rosterSearchControls];
+        const previousDisabled = controls.map(control => control.disabled);
         controls.forEach(button => { button.disabled = true; });
         $af("af-roster-status").textContent = "正在取消報名，請勿重複操作...";
         try {
@@ -546,15 +563,21 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
             $af("af-roster-status").textContent = "取消未確認成功：" + error.message + " 請重新載入名單確認結果，再決定是否重試。";
             if (error.auth) showError(error);
           }
-        } finally { if (seq === rosterSequence) controls.forEach(button => { button.disabled = false; }); }
+        } finally { if (seq === rosterSequence) controls.forEach((control, index) => { control.disabled = previousDisabled[index]; }); }
       };
       const cancelAll = node("button", "全部取消報名", { type: "button", class: "af-cancel-button", "data-cancel-all": "" });
       cancelAll.disabled = !result.registration_count || !result.roster_revision;
       cancelAll.title = result.roster_revision ? "僅取消目前活動的報名" : "一次最多取消 500 筆，請逐筆處理";
       cancelAll.onclick = () => cancel(); downloads.querySelector(".af-registration-actions").append(cancelAll);
+      const matchCount = result.roster_match_count ?? result.registration_count;
+      if (keyword) {
+        const match = matchCount ? "查詢「" + keyword + "」找到 " + matchCount + " 筆報名。"
+          : "找不到符合「" + keyword + "」的報名紀錄。";
+        $af("af-responses").append(node("p", match, { id: "af-roster-match", role: "status" }));
+      }
       const list = node("div", null, { class: "af-response-list" });
       for (const entry of result.registrations || []) {
-        const name = entry.employee_name || entry.display_name || "LINE 會員";
+        const name = nameOf(entry);
         const details = node("details");
         const summary = node("summary");
         summary.append(node("span", name), node("time", new Date(entry.created_at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })));
@@ -572,21 +595,24 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
         const cancelOne = node("button", "取消報名", { type: "button", class: "af-cancel-button", "data-registration-cancel": entry.id,
           "aria-label": "取消「" + name + "」的報名" });
         cancelOne.onclick = () => cancel(entry);
-        const identity = "國籍別：" + (entry.nationality || "未提供")
+        const identity = (entry.employee_no ? "工號：" + entry.employee_no + "｜" : "")
+          + "國籍別：" + (entry.nationality || "未提供")
           + (entry.display_name && entry.display_name !== name ? "｜LINE：" + entry.display_name : "");
         const info = node("div", null, { class: "af-response-info" });
         info.append(details, node("p", identity, { class: "af-registration-attendance" }), attendance);
         row.append(info, cancelOne); list.append(row);
       }
       $af("af-responses").append(list);
-      if (result.registration_count > 100) {
-        const pageNumber = result.roster_page || 1, pages = result.roster_pages || Math.ceil(result.registration_count / 100);
+      const pageSize = result.roster_page_size || 50;
+      const pages = result.roster_pages || Math.ceil(matchCount / pageSize);
+      if (pages > 1) {
+        const pageNumber = result.roster_page || 1;
         const pagination = node("div", null, { class: "af-registration-actions", "aria-label": "報名名單分頁" });
         const previous = node("button", "上一頁", { type: "button", class: "btn", "data-roster-previous": "" });
         const next = node("button", "下一頁", { type: "button", class: "btn", "data-roster-next": "" });
         previous.disabled = pageNumber <= 1; next.disabled = pageNumber >= pages;
         previous.onclick = () => loadRoster(id, pageNumber - 1); next.onclick = () => loadRoster(id, pageNumber + 1);
-        pagination.append(previous, node("span", "第 " + pageNumber + "／" + pages + " 頁（每頁 100 筆）"), next);
+        pagination.append(previous, node("span", "第 " + pageNumber + "／" + pages + " 頁（每頁 " + pageSize + " 筆）"), next);
         $af("af-responses").append(pagination);
       }
     } catch (error) {
@@ -596,6 +622,17 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
       if (error.auth) showError(error);
     } finally { if (seq === rosterSequence) $af("af-roster-refresh").disabled = false; }
   }
+  rosterSearch.onsubmit = event => {
+    event.preventDefault();
+    rosterKeyword = rosterSearchInput.value.trim();
+    loadRoster(state.selected);
+  };
+  $af("af-roster-search-clear").onclick = () => {
+    rosterKeyword = "";
+    rosterSearchInput.value = "";
+    loadRoster(state.selected);
+    rosterSearchInput.focus();
+  };
   $af("af-roster-refresh").onclick = () => loadRoster(state.selected);
   const rosterDialog = $af("af-roster-dialog");
   let previousBodyOverflow = "", outsideRoster = false;
@@ -966,7 +1003,30 @@ const styles = `<style>
 export function decorateActivityAdminHtml(html) {
   const registrationWindowPanel = `<style>.af-response-info{min-width:0}.af-registration-attendance{margin:6px 0;color:#475569;font-size:14px;overflow-wrap:anywhere}.af-registration-attendance[data-attendance=checked-in]{color:#16654a}.af-attendance-summary{padding:10px 12px;background:#edf7f1;border-radius:6px;line-height:1.6}.af-response-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:start;border-top:1px solid #dbe3ee;padding:12px 0}#af-responses .af-response-row details{border-top:0;padding:6px 0}#af-roster-dialog .af-cancel-button{color:#b91c1c;background:#fff1f2;border-color:#fda4af;font-weight:600}#af-roster-dialog .af-cancel-button:hover{background:#ffe4e6}#af-roster-status:not(:empty){padding:10px 12px;background:#fff7ed;border:1px solid #fdba74;border-radius:6px;color:#9a3412}#af-roster-dialog .af-cancel-button:disabled{cursor:default}@media(max-width:480px){.af-response-row{gap:6px}#af-roster-dialog .af-response-row .af-cancel-button{padding:8px;font-size:13px}}</style><section class="af-window" aria-labelledby="af-window-heading"><h3 id="af-window-heading">報名時間（台北時間）</h3><label for="registration_start_at">接受報名時間</label><input id="registration_start_at" name="registration_start_at" type="datetime-local"><label for="registration_end_at">報名截止時間</label><input id="registration_end_at" name="registration_end_at" type="datetime-local"></section>`;
   const rosterPanel = `<section id="af-roster" aria-labelledby="af-roster-heading"><h2 id="af-roster-heading"><button id="af-roster-open" type="button" aria-haspopup="dialog" aria-controls="af-roster-dialog" disabled><span><span class="af-roster-label">報名名單 <span id="af-roster-count"></span></span><small id="af-roster-preview">請先選取活動。</small></span><span class="af-roster-open-action">查看名單 <span aria-hidden="true">›</span></span></button></h2></section>`;
-  const rosterDrawer = `<dialog id="af-roster-dialog" aria-labelledby="af-roster-dialog-title"><div class="af-roster-heading"><h2 id="af-roster-dialog-title">報名名單 <span id="af-roster-dialog-count"></span></h2><div class="af-roster-tools"><button id="af-roster-refresh" type="button" title="重新載入報名名單" aria-label="重新載入報名名單" disabled>↻</button><button id="af-roster-close" type="button" title="關閉報名名單" aria-label="關閉報名名單">×</button></div></div><div class="af-roster-body"><strong id="af-roster-event"></strong><p id="af-roster-status" role="status" aria-live="polite">請先選取活動。</p><div id="af-responses"></div></div></dialog>`;
+  const rosterDrawer = `<dialog id="af-roster-dialog" aria-labelledby="af-roster-dialog-title">
+    <div class="af-roster-heading"><h2 id="af-roster-dialog-title">報名名單 <span id="af-roster-dialog-count"></span></h2><div class="af-roster-tools"><button id="af-roster-refresh" type="button" title="重新載入報名名單" aria-label="重新載入報名名單" disabled>↻</button><button id="af-roster-close" type="button" title="關閉報名名單" aria-label="關閉報名名單">×</button></div></div>
+    <div class="af-roster-body">
+      <strong id="af-roster-event"></strong>
+      <form id="af-roster-search" role="search" aria-label="查詢報名名單">
+        <fieldset id="af-roster-search-controls" disabled>
+          <label for="af-roster-keyword">姓名或工號</label>
+          <input id="af-roster-keyword" type="text" maxlength="100" autocomplete="off" enterkeyhint="search" placeholder="輸入姓名或工號">
+          <button id="af-roster-search-submit" type="submit">查詢</button>
+          <button id="af-roster-search-clear" type="button">清除</button>
+        </fieldset>
+      </form>
+      <p id="af-roster-status" role="status" aria-live="polite">請先選取活動。</p><div id="af-responses"></div>
+    </div>
+  </dialog>
+  <style>
+    #af-roster-search{margin:0 0 14px}
+    #af-roster-search-controls{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px 8px;align-items:stretch;padding:0;margin:0;border:0}
+    #af-roster-search-controls label{grid-column:1/-1;font-weight:650}
+    #af-roster-keyword{width:100%;min-height:40px;padding:8px 10px;margin:0;border:1px solid #cbd9e8;border-radius:6px;background:#fff;color:#172d43;font:inherit;font-size:16px}
+    #af-roster-dialog #af-roster-search-submit{background:#155a91;border-color:#155a91;color:#fff;font-weight:650}
+    #af-roster-keyword:focus-visible{outline:2px solid #1661ab;outline-offset:1px}
+    #af-roster-match{margin:12px 0;color:#155a91;overflow-wrap:anywhere}
+  </style>`;
   const registrationPanel = `<section id="af-registration" class="af-registration" aria-labelledby="af-registration-heading" hidden>
     <h3 id="af-registration-heading">活動報名 QR 與網址</h3><div class="af-registration-layout">
     <div><img id="af-registration-qr" alt="活動報名 QR" width="180" height="180"><p id="af-registration-qr-error" role="status" hidden>QR 暫時無法載入，報名網址仍可使用。</p></div>

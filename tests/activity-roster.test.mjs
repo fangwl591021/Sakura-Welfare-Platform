@@ -23,7 +23,7 @@ for (const format of ["xlsx", "csv", "print"]) {
       assert.deepEqual(f.queries, []);
     } finally { f.sqlite.close(); }
   });
-  test("roster " + format + " exports all registrations, not the UI's latest 100", async () => {
+  test("roster " + format + " exports all registrations, not the UI's latest 50", async () => {
     const f = fixture();
     try {
       for (let i = 0; i < 105; i++) insert(f, String(i).padStart(3, "0"), { ...sample, display_name: "Member-" + i });
@@ -365,15 +365,18 @@ test('all roster pages expose attendance totals and current status after a new c
     for (let i = 0; i < 105; i++) insert(f, String(i).padStart(3, '0'));
     const first = await (await f.call('/admin-api/activity-form?event_id=event-1')).json();
     const second = await (await f.call('/admin-api/activity-form?event_id=event-1&roster_page=2')).json();
-    assert.equal(first.roster_pages, 2); assert.equal(first.roster_page, 1); assert.equal(first.registrations.length, 100);
-    assert.equal(second.roster_page, 2); assert.equal(second.registrations.length, 5);
-    assert.equal(new Set([...first.registrations, ...second.registrations].map(r => r.id)).size, 105);
+    const third = await (await f.call('/admin-api/activity-form?event_id=event-1&roster_page=3')).json();
+    assert.equal(first.roster_pages, 3); assert.equal(first.roster_page, 1); assert.equal(first.registrations.length, 50);
+    assert.equal(first.roster_page_size, 50); assert.equal(first.roster_match_count, 105);
+    assert.equal(second.roster_page, 2); assert.equal(second.registrations.length, 50);
+    assert.equal(third.roster_page, 3); assert.equal(third.registrations.length, 5);
+    assert.equal(new Set([...first.registrations, ...second.registrations, ...third.registrations].map(r => r.id)).size, 105);
     f.sqlite.exec("INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,checked_at) VALUES('new','event-1','synthetic-000','2026-10-21 12:34:56')");
-    const refreshed = await (await f.call('/admin-api/activity-form?event_id=event-1&roster_page=2')).json();
+    const refreshed = await (await f.call('/admin-api/activity-form?event_id=event-1&roster_page=3')).json();
     assert.equal(refreshed.checked_in_count, 1); assert.equal(refreshed.not_checked_in_count, 104);
     assert.equal(refreshed.registrations.find(r => r.id === '000').checked_at, '2026-10-21 12:34:56');
     for (const page of ['0', '-1', 'NaN', '1.5']) assert.equal((await f.call('/admin-api/activity-form?event_id=event-1&roster_page=' + page)).status, 400);
-    assert.equal((await (await f.call('/admin-api/activity-form?event_id=event-1&roster_page=99')).json()).roster_page, 2);
+    assert.equal((await (await f.call('/admin-api/activity-form?event_id=event-1&roster_page=99')).json()).roster_page, 3);
   } finally { f.sqlite.close(); }
 });
 
@@ -399,4 +402,204 @@ test('Excel rejects oversized cells instead of silently truncating saved answers
   const f = fixture();
   try { insert(f, 'large', row); const response = await f.call(path('xlsx')); assert.equal(response.status, 413); assert.equal(response.headers.has('Content-Disposition'), false); }
   finally { f.sqlite.close(); }
+});
+
+const rosterUrl = (keyword = '', page = 1) => '/admin-api/activity-form?' + new URLSearchParams({
+  event_id: 'event-1', roster_keyword: keyword, roster_page: String(page)
+});
+async function searchRoster(f, keyword, page = 1) {
+  const response = await f.call(rosterUrl(keyword, page));
+  const data = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(data));
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  return data;
+}
+function installSearchRoster(f, native = true) {
+  f.sqlite.exec(readFileSync(new URL('../migrations/0035_employee_roster.sql', import.meta.url), 'utf8'));
+  if (native) f.sqlite.exec(readFileSync(new URL('../migrations/0059_employee_roster_native_name.sql', import.meta.url), 'utf8'));
+}
+function savedSearchRow(name, number, fields = familyForm.fields) {
+  return { ...sample, display_name: '無關暱稱', schema_json: JSON.stringify({ fields }),
+    answers_json: JSON.stringify({ ...validAnswers, name, employee_no: number }) };
+}
+
+test('search reaches verified Chinese/native names and leading-zero employee numbers beyond the initial 50 without changing event totals or exports', async () => {
+  const f = fixture();
+  try {
+    installSearchRoster(f);
+    for (let i = 0; i < 157; i++) insert(f, String(i).padStart(3, '0'), savedSearchRow('原報名人員' + i, 'H' + i));
+    f.sqlite.exec(`INSERT INTO employee_roster(employee_no,employee_name,native_name,identity_type) VALUES('000007','唯一中文姓名','SYNTHETIC NATIVE','印尼');
+      INSERT INTO welfare_members(line_user_id,employee_no,member_type,status,bind_status) VALUES('synthetic-000',' 000007 ','foreign_employee','active','bound');
+      INSERT INTO welfare_activity_checkins(id,event_id,line_user_id,checked_at,raw_payload) VALUES
+        ('known','event-1','synthetic-000','2026-12-19 14:00:00','{"attendance_count":3}'),
+        ('legacy','event-1','synthetic-001','2026-12-19 14:01:00','{}');`);
+    const before = JSON.stringify(f.sqlite.prepare('SELECT * FROM welfare_activity_registrations ORDER BY id').all());
+    const changes = f.sqlite.prepare('SELECT total_changes() n').get().n;
+    f.sqlite.exec('PRAGMA query_only=ON');
+    const initial = await searchRoster(f, '');
+    assert.equal(initial.registrations.length, 50);
+    assert.ok(!initial.registrations.some(row => row.id === '000'));
+    for (const keyword of ['唯一中文', 'native', '000007', ' 000007 ', '姓名（synthetic native）']) {
+      const data = await searchRoster(f, keyword);
+      assert.equal(data.roster_match_count, 1); assert.equal(data.roster_page_size, 50);
+      assert.equal(data.registration_count, 157); assert.equal(data.checked_in_count, 2); assert.equal(data.not_checked_in_count, 155);
+      assert.equal(data.attendance_people, 3); assert.equal(data.attendance_unknown, 1);
+      assert.equal(data.roster_revision, initial.roster_revision);
+      const [row] = data.registrations;
+      assert.equal(row.id, '000'); assert.equal(row.employee_no, '000007');
+      assert.equal(row.employee_name, '唯一中文姓名（SYNTHETIC NATIVE）');
+      assert.equal(row.recorded_employee_name, undefined); assert.equal(row.nationality, '印尼');
+      assert.equal(row.answers.employee_no, 'H0'); assert.equal(row.answers.name, '原報名人員0');
+      assert.equal(row.checked_in, true); assert.equal(row.attendance_count, 3); assert.equal(row.checked_at, '2026-12-19 14:00:00');
+      assert.doesNotMatch(JSON.stringify(data), /synthetic-000|line_user_id|verified_no|search_name|verified_native/);
+    }
+    assert.equal((await searchRoster(f, 'H0')).roster_match_count, 0, 'verified identity takes priority over stale recorded fields');
+    const csv = await (await f.call(path('csv') + '&roster_keyword=does-not-match')).text();
+    assert.equal(csv.trim().split('\r\n').length, 158);
+    assert.match(csv, /原報名人員156/); assert.match(csv, /唯一中文姓名/);
+    assert.equal(JSON.stringify(f.sqlite.prepare('SELECT * FROM welfare_activity_registrations ORDER BY id').all()), before);
+    assert.equal(f.sqlite.prepare('SELECT total_changes() n').get().n, changes);
+    assert.ok(f.queries.every(sql => /^SELECT/i.test(sql)));
+  } finally { f.sqlite.close(); }
+});
+
+test('search paginates every matching registration by 50, clamps pages, and keeps full statistics when clearing or finding nothing', async () => {
+  const f = fixture();
+  try {
+    for (let i = 0; i < 125; i++) insert(f, String(i).padStart(3, '0'), savedSearchRow(i < 120 ? '共同測試姓名' + i : '其他人員' + i, '00' + i));
+    f.sqlite.exec('PRAGMA query_only=ON');
+    const pages = await Promise.all([1, 2, 3].map(page => searchRoster(f, '共同測試', page)));
+    assert.deepEqual(pages.map(data => data.registrations.length), [50, 50, 20]);
+    assert.ok(pages.every(data => data.roster_page_size === 50 && data.roster_pages === 3 && data.roster_match_count === 120 && data.registration_count === 125));
+    assert.equal(new Set(pages.flatMap(data => data.registrations.map(row => row.id))).size, 120);
+    assert.equal(pages[0].registrations[0].id, '119'); assert.equal(pages[2].registrations.at(-1).id, '000');
+    const clamped = await searchRoster(f, '共同測試', 999);
+    assert.equal(clamped.roster_page, 3); assert.equal(clamped.registrations.length, 20);
+    const empty = await searchRoster(f, '查無此姓名', 999);
+    assert.equal(empty.roster_match_count, 0); assert.equal(empty.roster_pages, 1); assert.equal(empty.roster_page, 1);
+    assert.equal(empty.registration_count, 125); assert.equal(empty.not_checked_in_count, 125); assert.deepEqual(empty.registrations, []);
+    const cleared = await searchRoster(f, '   ');
+    assert.equal(cleared.roster_match_count, 125); assert.equal(cleared.registrations.length, 50); assert.equal(cleared.roster_pages, 3);
+  } finally { f.sqlite.close(); }
+});
+
+test('historical canonical fields and a unique unconditional plain name work without a roster or employee-number field; companions are excluded', async () => {
+  const f = fixture();
+  try {
+    insert(f, 'canonical', { ...sample, display_name: '無關暱稱',
+      schema_json: JSON.stringify({ fields: [{ id: 'old-name', label: '員 工 姓 名（必填）', type: 'textarea' },
+        { id: 'old-no', label: '員工編號：', type: 'text' }] }),
+      answers_json: JSON.stringify({ 'old-name': '歷史中文人員', 'old-no': '001234' }) });
+    insert(f, 'plain', { ...sample, display_name: '其他暱稱', schema_json: '{"fields":[{"id":"x","label":"姓名","type":"text"}]}', answers_json: '{"x":"舊版本人姓名"}' });
+    insert(f, 'line', { ...sample, display_name: 'Visible Nickname', schema_json: '{"fields":[]}', answers_json: '{}' });
+    insert(f, 'companions', { ...sample, display_name: '眷屬紀錄暱稱', schema_json: JSON.stringify({ fields: [
+      { id: 'name', label: '眷屬姓名', type: 'text' }, { id: 'employee_no', label: '緊急聯絡人工號', type: 'text' },
+      { id: 'conditional', label: '員工姓名', type: 'text', showWhen: { field: 'family', equals: 'yes' } },
+      { id: 'name1', label: '姓名', type: 'text' }, { id: 'name2', label: '姓名', type: 'textarea' },
+      { id: 'select', label: '員工姓名', type: 'select' }, { id: 'phone', label: '員工手機', type: 'tel' }
+    ] }), answers_json: JSON.stringify({ name: '不要搜尋眷屬', employee_no: 'COMPANION-NO', conditional: '不要搜尋條件',
+      name1: '重複姓名欄甲', name2: '重複姓名欄乙', select: '選項姓名', phone: '0900123456' }) });
+    f.sqlite.exec('PRAGMA query_only=ON');
+    for (const keyword of ['歷史中文', '001234']) {
+      const data = await searchRoster(f, keyword);
+      assert.equal(data.roster_match_count, 1); assert.equal(data.registrations[0].id, 'canonical');
+      assert.equal(data.registrations[0].recorded_employee_name, '歷史中文人員');
+      assert.equal(data.registrations[0].employee_no, '001234'); assert.equal(data.registrations[0].employee_name, undefined);
+    }
+    const plain = await searchRoster(f, '舊版本人');
+    assert.equal(plain.registrations[0].recorded_employee_name, '舊版本人姓名'); assert.equal(plain.registrations[0].employee_no, undefined);
+    assert.equal((await searchRoster(f, 'visible nickname')).registrations[0].id, 'line');
+    for (const keyword of ['不要搜尋眷屬', 'COMPANION-NO', '不要搜尋條件', '重複姓名欄', '選項姓名', '0900123456']) {
+      assert.equal((await searchRoster(f, keyword)).roster_match_count, 0, keyword);
+    }
+    assert.ok(f.queries.every(sql => /^SELECT/i.test(sql)));
+  } finally { f.sqlite.close(); }
+});
+
+test('search is a literal substring, retaining quotes, percent, underscore and zero-prefixed codes instead of SQL wildcard semantics', async () => {
+  const f = fixture();
+  try {
+    insert(f, 'literal', savedSearchRow("50%_O'Neil\\測試", '000001'));
+    insert(f, 'normal', savedSearchRow('一般名稱', '100001'));
+    f.sqlite.exec('PRAGMA query_only=ON');
+    for (const keyword of ['%', '_', "O'Neil\\", '000001', "50%_o'neil"]) {
+      const data = await searchRoster(f, keyword);
+      assert.equal(data.roster_match_count, 1); assert.equal(data.registrations[0].id, 'literal');
+    }
+    for (const keyword of ["' OR 1=1 --", '%no-such%', '0000001']) assert.equal((await searchRoster(f, keyword)).roster_match_count, 0);
+    assert.equal((await f.call(rosterUrl('x'.repeat(101)))).status, 400);
+  } finally { f.sqlite.close(); }
+});
+
+test('search preserves current binding uniqueness and activity scope, falling back to the recorded identity without exposing unrelated roster data', async () => {
+  const f = fixture();
+  try {
+    installSearchRoster(f);
+    const states = [['inactive','employee','inactive','bound'], ['unbound','employee','active','unbound'],
+      ['visitor','visitor','active','bound'], ['duplicate','employee','active','bound'], ['roster-duplicate','employee','active','bound']];
+    const addRoster = f.sqlite.prepare('INSERT INTO employee_roster(employee_no,employee_name,native_name) VALUES(?,?,?)');
+    const addMember = f.sqlite.prepare('INSERT INTO welfare_members(line_user_id,employee_no,member_type,status,bind_status) VALUES(?,?,?,?,?)');
+    for (let i = 0; i < states.length; i++) {
+      const [id, type, status, binding] = states[i], no = '00' + i;
+      insert(f, id, savedSearchRow('記錄本人-' + id, 'H-' + id));
+      addRoster.run(no, '不可揭露名冊-' + id, 'PRIVATE-NATIVE-' + id);
+      addMember.run('synthetic-' + id, no, type, status, binding);
+    }
+    addMember.run('outside-duplicate', ' 003 ', 'employee', 'active', 'bound');
+    addRoster.run(' 004 ', 'TRIM-DUPLICATE', 'PRIVATE-TRIM-NATIVE');
+    f.sqlite.exec("INSERT INTO welfare_activity_events(id,title) VALUES('other-event','其他活動')");
+    insert(f, 'outside', savedSearchRow('其他活動才有姓名', 'OUTSIDE-NO'), 'other-event');
+    const before = JSON.stringify({ roster: f.sqlite.prepare('SELECT * FROM employee_roster ORDER BY employee_no').all(),
+      members: f.sqlite.prepare('SELECT * FROM welfare_members ORDER BY line_user_id').all(),
+      rows: f.sqlite.prepare('SELECT * FROM welfare_activity_registrations ORDER BY id').all() });
+    const changes = f.sqlite.prepare('SELECT total_changes() n').get().n;
+    f.sqlite.exec('PRAGMA query_only=ON');
+    for (const [id] of states) {
+      const data = await searchRoster(f, '記錄本人-' + id);
+      assert.equal(data.roster_match_count, 1); assert.equal(data.registrations[0].id, id);
+      assert.equal(data.registrations[0].employee_name, undefined); assert.equal(data.registrations[0].employee_no, 'H-' + id);
+    }
+    for (const keyword of ['不可揭露名冊', 'PRIVATE-NATIVE', 'TRIM-DUPLICATE', '其他活動才有姓名', 'OUTSIDE-NO']) {
+      assert.equal((await searchRoster(f, keyword)).roster_match_count, 0, keyword);
+    }
+    assert.equal(JSON.stringify({ roster: f.sqlite.prepare('SELECT * FROM employee_roster ORDER BY employee_no').all(),
+      members: f.sqlite.prepare('SELECT * FROM welfare_members ORDER BY line_user_id').all(),
+      rows: f.sqlite.prepare('SELECT * FROM welfare_activity_registrations ORDER BY id').all() }), before);
+    assert.equal(f.sqlite.prepare('SELECT total_changes() n').get().n, changes);
+  } finally { f.sqlite.close(); }
+});
+
+test('older roster schemas without native_name still support global verified name and number search', async () => {
+  const f = fixture();
+  try {
+    installSearchRoster(f, false);
+    insert(f, 'old-schema', savedSearchRow('歷史舊姓名', 'HISTORY-NO'));
+    f.sqlite.exec(`INSERT INTO employee_roster(employee_no,employee_name,identity_type) VALUES('000012','舊表名冊姓名','台灣');
+      INSERT INTO welfare_members(line_user_id,employee_no,member_type,status,bind_status) VALUES('synthetic-old-schema','000012','employee','active','bound');`);
+    f.sqlite.exec('PRAGMA query_only=ON');
+    for (const keyword of ['舊表名冊', '000012']) {
+      const data = await searchRoster(f, keyword);
+      assert.equal(data.roster_match_count, 1); assert.equal(data.registrations[0].employee_name, '舊表名冊姓名');
+      assert.equal(data.registrations[0].employee_no, '000012'); assert.equal(data.registrations[0].recorded_employee_name, undefined);
+    }
+  } finally { f.sqlite.close(); }
+});
+
+test('search rejects unauthorized and out-of-scope editors before reading roster/search data and masks database failures', async () => {
+  const f = fixture();
+  try {
+    for (const token of ['', 'expired', 'test-member']) {
+      assert.equal((await f.call(rosterUrl('姓名'), null, token)).status, 403);
+    }
+    assert.deepEqual(f.queries, []);
+    f.sqlite.exec("CREATE TABLE welfare_activity_club_links(id TEXT PRIMARY KEY); INSERT INTO welfare_activity_club_links VALUES('event-1')");
+    f.deps.requireAdmin = async () => ({ ok: true, user: { id: 'test-editor', role: 'activity_editor' } });
+    assert.equal((await f.call(rosterUrl('姓名'))).status, 403);
+    assert.equal(f.queries.length, 1); assert.match(f.queries[0], /editor_link/);
+    assert.ok(!f.queries.some(sql => /employee_roster|schema_json|answers_json/.test(sql)));
+    f.deps.requireAdmin = async () => ({ ok: true, user: { id: 'test-admin', role: 'admin' } });
+    f.db.prepare = () => { throw Error('private-search-sql-detail'); };
+    const response = await f.call(rosterUrl('姓名'));
+    assert.equal(response.status, 503); assert.doesNotMatch(await response.text(), /private-search-sql-detail/);
+  } finally { f.sqlite.close(); }
 });

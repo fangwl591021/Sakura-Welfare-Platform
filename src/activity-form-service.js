@@ -5,7 +5,7 @@ import { ACTIVITY_IMPORT_BODY_LIMIT, validateActivityImportFile, extractActivity
 import { extractActivityPdf } from "./activity-pdf-upload.js";
 import { localizeActivityData } from "./activity-translation.js";
 import { exportActivityRoster } from "./activity-roster-export.js";
-import { readActivityRosterIdentities } from "./activity-roster-identity.js";
+import { readActivityRosterPage } from "./activity-roster-identity.js";
 import { registrationWindowState, REGISTRATION_WINDOW_MESSAGES } from "./activity-registration-window.js";
 import { cancelActivityRegistrations, readRegistrationCancellationRevision } from "./activity-registration-cancellation.js";
 import { clubRegistrationPolicy } from "./club-activity-policy.js";
@@ -142,26 +142,25 @@ async function adminRequest(request, env, deps) {
   if (request.method === "GET") {
     const requestedPage = Number(url.searchParams.get('roster_page') || 1);
     if (!Number.isSafeInteger(requestedPage) || requestedPage < 1) return invalid('報名名單頁碼無效。');
+    const keyword = (url.searchParams.get('roster_keyword') || '').trim();
+    if (keyword.length > 100) return invalid('姓名或工號搜尋最多 100 字。');
     const count = await db.prepare(`SELECT COUNT(*) AS total, COUNT(c.id) AS checked_in,
       SUM(CASE WHEN json_valid(c.raw_payload) THEN CASE WHEN json_type(c.raw_payload,'$.attendance_count')='integer' AND json_extract(c.raw_payload,'$.attendance_count') BETWEEN 1 AND 10000 THEN json_extract(c.raw_payload,'$.attendance_count') ELSE 0 END ELSE 0 END) AS attendance_people,
       SUM(CASE WHEN c.id IS NULL THEN 0 WHEN json_valid(c.raw_payload) THEN CASE WHEN json_type(c.raw_payload,'$.attendance_count')='integer' AND json_extract(c.raw_payload,'$.attendance_count') BETWEEN 1 AND 10000 THEN 0 ELSE 1 END ELSE 1 END) AS attendance_unknown
       FROM welfare_activity_registrations r LEFT JOIN welfare_activity_checkins c ON c.event_id=r.event_id AND c.line_user_id=r.line_user_id
       WHERE r.event_id = ?`).bind(eventId).first();
     const total = Number(count?.total || 0), checkedIn = Number(count?.checked_in || 0);
-    const pages = Math.max(1, Math.ceil(total / 100)), page = Math.min(requestedPage, pages);
-    const rows = await db.prepare(`SELECT r.id, r.line_user_id, r.display_name, r.form_revision, r.schema_json, r.answers_json, r.created_at,
-      c.id AS checkin_id, c.checked_at, c.raw_payload AS checkin_payload
-      FROM welfare_activity_registrations r LEFT JOIN welfare_activity_checkins c ON c.event_id=r.event_id AND c.line_user_id=r.line_user_id
-      WHERE r.event_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT 100 OFFSET ?`).bind(eventId, (page - 1) * 100).all();
-    const registrationRows = rows.results || [];
-    const identities = await readActivityRosterIdentities(db, registrationRows);
+    const roster = await readActivityRosterPage(db, eventId, keyword, requestedPage, total);
     return json({ success: true, event, revision: current?.revision || 0,
       schema: current ? JSON.parse(current.schema_json) : { version: 1, fields: [], rules: [] },
       registration_count: total, checked_in_count: checkedIn, not_checked_in_count: total - checkedIn,
       attendance_people: Number(count?.attendance_people || 0), attendance_unknown: Number(count?.attendance_unknown || 0),
-      roster_page: page, roster_pages: pages,
+      roster_page: roster.page, roster_pages: roster.pages, roster_page_size: roster.pageSize, roster_match_count: roster.matchCount,
       roster_revision: await readRegistrationCancellationRevision(db, eventId),
-      registrations: registrationRows.map(row => ({ ...ownRegistration(row), display_name: row.display_name, ...identities.get(row.line_user_id),
+      registrations: roster.rows.map(row => ({ ...ownRegistration(row), display_name: row.display_name,
+        ...(row.employee_name !== undefined ? { employee_name: row.employee_name, nationality: row.nationality } : {}),
+        ...(row.employee_no ? { employee_no: row.employee_no } : {}),
+        ...(row.recorded_employee_name ? { recorded_employee_name: row.recorded_employee_name } : {}),
         checked_in: Boolean(row.checkin_id), checked_at: row.checkin_id ? row.checked_at || '' : '', attendance_count: row.checkin_id ? attendanceCountFromPayload(row.checkin_payload) : null })) });
   }
   if (body.action !== "save" || body.confirmed !== true) return invalid("請預覽並確認儲存報名欄位。");

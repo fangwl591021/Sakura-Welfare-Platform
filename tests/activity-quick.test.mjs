@@ -260,6 +260,18 @@ test('December 19 template, independent rehearsal and draft through the isolated
     winners:[{ticket:0,prizeId:'example',status:'claimed'},{ticket:3,prizeId:'example',status:'drawn'}]
   })).run();
   const beforeDownload=await snapshot();
+  const registeredAnswers = rehearsal.entries[0].answers;
+  for (const keyword of [registeredAnswers.employee_name, registeredAnswers.employee_id]) {
+    assert.ok(keyword);
+    const params = new URLSearchParams({ event_id: draft.id, roster_keyword: keyword });
+    const response = await call('/admin-api/activity-form?' + params);
+    assert.equal(response.status, 200);
+    const roster = await response.json();
+    assert.equal(roster.roster_match_count, 1);
+    assert.equal(roster.roster_page_size, 50);
+    assert.equal(roster.registrations[0].employee_no, registeredAnswers.employee_id);
+    assert.equal(roster.registrations[0].checked_in, true);
+  }
   await desktop.getByText('收合預覽',{exact:true}).click();
   await desktop.getByText('匯出預覽',{exact:true}).click();
   await desktop.getByText('眷屬 3｜測試禮券（待領獎，0001-3）',{exact:true}).waitFor();
