@@ -3,6 +3,7 @@ import { activityScopeSql, editorCanReadEvent, readBoundedAdminJson } from './ed
 import { buildRosterWorkbook } from './activity-roster-xlsx.js';
 import { csvCell } from './activity-roster-export.js';
 import { checkPrizeRows } from './activity-prize-import.js';
+import { validateActivityImportFile, ACTIVITY_IMPORT_BODY_LIMIT } from './activity-import.js';
 
 const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } });
 const fail = (message, status = 409) => json({ success: false, message }, status);
@@ -101,23 +102,47 @@ function resultsDownload(event, data, format, { winnersOnly, prizeId }) {
   });
 }
 
-export async function handleActivityLottery(request, db, actor) {
+async function previewPrizeImage(request, recognize) {
+  if (!recognize) return fail('阿里雲辨識服務尚未設定，請洽系統管理員。', 503);
+  let file;
+  try {
+    const body = await readBoundedAdminJson(request, ACTIVITY_IMPORT_BODY_LIMIT);
+    if (body?.confirmed_provider !== 'aliyun') return fail('請先確認將這張截圖傳給阿里雲。', 400);
+    if (!['image/png','image/jpeg','image/webp'].includes(body?.file?.type)) return fail('請選擇 PNG、JPG 或 WebP 截圖。', 400);
+    file = validateActivityImportFile(body.file);
+  } catch (error) { return fail(error.status === 413 ? '截圖不得超過 5 MB。' : '截圖無法讀取，請核對格式與大小。', error.status === 413 ? 413 : 400); }
+  try {
+    const result = await recognize(file, AbortSignal.any([request.signal,AbortSignal.timeout(45000)]));
+    if (!Array.isArray(result?.prizes)) return fail('AI 暫時無法辨識，請稍後再試。', 502);
+    if (!result.prizes.length) return fail('沒有辨識到獎項，請裁切獎項清單後再試。', 422);
+    if (result.prizes.length > 100) return fail('每張最多 100 項，請分張辨識。', 422);
+    const prizes = result.prizes.map(row => ({
+      name:typeof row?.name === 'string' ? row.name.trim() : '',
+      quantity:Number.isInteger(row?.quantity) && row.quantity > 0 && row.quantity <= 1000 ? row.quantity : null
+    }));
+    return json({success:true, prizes});
+  } catch { return fail('本次辨識未完成，請重新選圖或手動輸入。', 502); }
+}
+
+export async function handleActivityLottery(request, db, actor, recognize = null) {
   if (!db) return fail('暫時無法連線至活動資料。', 503);
   if (!/^(admin:|line:|editor:(activity_editor|club_editor):).+/.test(actor || '')) {
     return fail('請使用具活動管理權限的帳號。', 403);
   }
   const url = new URL(request.url);
   const isPost = request.method === 'POST';
+  const imagePreview = isPost && url.searchParams.get('preview') === 'prize-image';
   if (!isPost && request.method !== 'GET') return fail('不支援此操作方式。', 405);
   let body;
-  try { body = isPost ? await readBoundedAdminJson(request, 65000) : {}; }
+  try { body = isPost && !imagePreview ? await readBoundedAdminJson(request, 65000) : {}; }
   catch (error) { return fail(error.status === 413 ? '資料過大。' : '操作資料格式有誤。', error.status === 413 ? 413 : 400); }
-  const eventId = isPost ? body?.event_id : url.searchParams.get('event_id');
+  const eventId = isPost && !imagePreview ? body?.event_id : url.searchParams.get('event_id');
   if (typeof eventId !== 'string' || !eventId || eventId.length > 100) return fail('請先選取活動。', 400);
   if (!await editorCanReadEvent(db, actor, eventId)) return fail('此活動不在您的管理範圍。', 403);
   try {
     const event = await db.prepare('SELECT id, title, status FROM welfare_activity_events WHERE id=?').bind(eventId).first();
     if (!event) return fail('找不到活動。', 404);
+    if (imagePreview) return previewPrizeImage(request, recognize);
     if (!isPost && url.searchParams.get('template') === 'prizes') {
       return new Response(buildRosterWorkbook(['獎項名稱','名額'], [], {
         sheetName: '獎項', columnWidths: [44,16]

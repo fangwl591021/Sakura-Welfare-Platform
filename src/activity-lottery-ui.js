@@ -93,9 +93,12 @@ export const activityLotteryDialog = `<dialog id="activity-lottery" aria-labelle
         <div class="lottery-actions">
           <button type="button" id="lottery-template">下載 Excel 範本</button>
           <button type="button" id="lottery-upload">上傳 Excel</button>
+          <button type="button" id="lottery-image-upload">AI 辨識截圖</button>
+          <input hidden type="file" id="lottery-image-file" accept="image/png,image/jpeg,image/webp">
           <input hidden type="file" id="lottery-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
         </div>
         <p>填寫「獎項名稱」和「名額」，選檔後先預覽。只新增，不覆蓋既有獎項。</p>
+        <p>請選只有獎項清單的 PNG、JPG 或 WebP（最多 5 MB）。確認後會將這張圖片傳給阿里雲辨識。</p>
         <p id="lottery-import-note" role="status"></p>
         <div id="lottery-preview" hidden>
           <div class="lottery-scroll"><table>
@@ -175,6 +178,7 @@ export const activityLotteryStyles = `<style>
 #lottery-import :is(td,th){text-align:left;padding:6px;border-bottom:1px solid #dbe2ea;white-space:normal}
 #lottery-import th{position:sticky;top:0;background:#e4edf8}
 #lottery-import [data-error]{color:#9e123d;font-weight:600}
+#lottery-preview-rows input{box-sizing:border-box;min-width:0;width:100%;min-height:42px}
 .lottery-form{display:grid;align-items:end;gap:12px;margin:8px 0}
 .lottery-form>label{display:grid;gap:6px;min-width:0;font-weight:600}
 #activity-lottery :is(.lottery-form input,select){box-sizing:border-box;min-width:0;min-height:48px;max-width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#182333;font:inherit}
@@ -232,7 +236,7 @@ export const installActivityLottery = String.raw`function installActivityLottery
   let importRows = [], importRevision = null;
   function clearPreview(message = '', error = false) {
     importRows = []; importRevision = null;
-    el('file').value = ''; el('preview-rows').replaceChildren();
+    el('file').value = ''; el('image-file').value = ''; el('preview-rows').replaceChildren();
     preview.hidden = true; confirmImport.disabled = true;
     importNote.textContent = message; importNote.toggleAttribute('data-error',error);
   }
@@ -249,6 +253,49 @@ export const installActivityLottery = String.raw`function installActivityLottery
     finally { lock(false); }
   };
   el('upload').onclick = () => el('file').click();
+  el('image-upload').onclick = () => el('image-file').click();
+  function editImageRows(prizes) {
+    const items = [];
+    function validate() {
+      const rows = validateRows(items.map(({name,quantity},i)=>({line:i+2,name:name.value,quantity:quantity.valueAsNumber})),data.prizes);
+      rows.forEach((row,i)=>{items[i].message.textContent=row.error || '可新增'; items[i].message.toggleAttribute('data-error',!!row.error);});
+      const valid = rows.every(row=>!row.error);
+      confirmImport.disabled = !valid;
+      importRows = valid ? rows.map(({line,name,quantity})=>({line,name,quantity})) : [];
+      importNote.textContent = '辨識到 ' + rows.length + ' 項，請對照截圖，核對名稱與名額後再確認匯入。';
+    }
+    for (const prize of prizes) {
+      const tr = node('tr',''), name = document.createElement('input'), quantity = document.createElement('input'), message = node('td','');
+      const line = items.length+2;
+      name.value = prize.name; name.setAttribute('aria-label','第 '+line+' 列獎項名稱');
+      quantity.type='number'; quantity.min='1'; quantity.max='1000'; quantity.step='1'; quantity.value=prize.quantity ?? '';
+      quantity.setAttribute('aria-label','第 '+line+' 列名額');
+      tr.append(node('td',String(line)));
+      for (const input of [name,quantity]) {
+        const cell=node('td',''); cell.append(input); tr.append(cell); input.oninput=validate;
+      }
+      tr.append(message); el('preview-rows').append(tr); items.push({name,quantity,message});
+    }
+    preview.hidden=false; importRevision=data.revision; validate();
+  }
+  el('image-file').onchange = async () => {
+    const file=el('image-file').files[0];
+    if (!file || busy || pending) return;
+    clearPreview();
+    if (!['image/jpeg','image/png','image/webp'].includes(file.type) || !file.size || file.size>5*1024*1024)
+      return clearPreview('請選擇 5 MB 以內的 PNG、JPG 或 WebP 圖片。',true);
+    if (!window.confirm('將「'+file.name+'」傳給阿里雲辨識獎項與名額？確認後才會傳送。')) return clearPreview('已取消辨識。');
+    lock(true); importNote.textContent='AI 正在辨識獎項清單…';
+    try {
+      const base64=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(String(reader.result).split(',')[1]); reader.onerror=()=>reject(new Error('無法讀取圖片。')); reader.readAsDataURL(file);
+      });
+      const result=await checked(await request(query()+'&preview=prize-image',{confirmed_provider:'aliyun',file:{type:file.type,base64}},60000));
+      editImageRows(result.prizes);
+    } catch(error) { clearPreview(error.message || '截圖辨識失敗。',true); }
+    finally {lock(false);}
+  };
   el('file').onchange = async () => {
     const file = el('file').files[0];
     if (!file || busy || pending) return;
@@ -354,9 +401,9 @@ export const installActivityLottery = String.raw`function installActivityLottery
     el('refresh').disabled = value || !el('playback').hidden;
     el('close').disabled = value;
   }
-  async function request(url, body) {
+  async function request(url, body, timeout = 35000) {
     const auth = await headers();
-    return fetch(url, { cache:'no-store', signal:AbortSignal.timeout(35000), method:body ? 'POST' : 'GET',
+    return fetch(url, { cache:'no-store', signal:AbortSignal.timeout(timeout), method:body ? 'POST' : 'GET',
       headers:{...auth, ...(body ? {'Content-Type':'application/json'} : {})}, ...(body ? {body:JSON.stringify(body)} : {}) });
   }
   async function checked(response) {

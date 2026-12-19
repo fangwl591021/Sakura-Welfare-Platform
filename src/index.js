@@ -69,6 +69,7 @@ import { readActivityPartyTotals, readActivityRosterIdentities } from "./activit
 import { installActivityAudiencePicker } from "./activity-audience-ui.js";
 import { handleActivityFormRequest, authorizeActivityFormAdmin } from "./activity-form-service.js";
 import { handleActivityLottery } from "./activity-lottery.js";
+import { prizeImageRecognizer } from "./activity-prize-image-ai.js";
 import { buildActivityLotteryEntryHtml } from "./activity-lottery-ui.js";
 import { copiedActivityDraftIds, handleActivityHistory } from "./activity-history.js";
 import { activityHistoryHtml } from "./activity-history-ui.js";
@@ -498,7 +499,13 @@ const welfareWorker = {
         }
         catch { return Response.json({success:false,message:"暫時無法處理活動列表，請稍後再試。"}, {status:503}); }
       }
-      if (url.pathname === "/admin-api/activity-lottery") return handleActivityLottery(request, DB, activityManagerActor);
+      if (url.pathname === "/admin-api/activity-lottery") {
+        if (request.method === 'POST' && url.searchParams.get('preview') === 'prize-image') {
+          const principal = await resolveAdminPrincipal(request, DB, env, editorDeps);
+          if (!['admin','activity_editor','club_editor'].includes(principal?.role)) return Response.json({success:false,message:'請使用具活動管理權限的帳號。'},{status:403});
+        }
+        return handleActivityLottery(request, DB, activityManagerActor, prizeImageRecognizer(env));
+      }
       if (url.pathname === "/admin-api/activity-lottery-video") {
         const principal = await resolveAdminPrincipal(request, DB, env, editorDeps);
         if (!['admin', 'activity_editor', 'club_editor'].includes(principal?.role)) {

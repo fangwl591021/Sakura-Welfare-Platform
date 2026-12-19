@@ -95,7 +95,8 @@ export async function guardAdminRequest(request,db,env,deps) {
     if(editorRole(principal.role)&&!editorMayAccess(principal.role,url.pathname,request.method))return deny(403,'此功能不在您的小編管理範圍。');
     if(editorRole(principal.role)&&activityPaths.has(url.pathname)&&url.pathname!=='/admin-api/activity-import'){
       let eventId=url.searchParams.get('event_id')||'';
-      if(request.method==='POST'){const body=await readBoundedAdminJson(request.clone());eventId=body.event_id||body.data?.id||body.id||eventId;}
+      const imagePreview=url.pathname==='/admin-api/activity-lottery'&&url.searchParams.get('preview')==='prize-image';
+      if(request.method==='POST'&&!imagePreview){const body=await readBoundedAdminJson(request.clone());eventId=body.event_id||body.data?.id||body.id||eventId;}
       if(eventId&&!await editorCanReadEvent(db,principal.actor,String(eventId)))return deny(403,'此活動不在您的單位管理範圍。');
     }
     if(url.pathname==='/admin-api/admin-uid-whitelist'&&principal.role!=='admin')return deny(403,'只有管理員可以設定白名單。');

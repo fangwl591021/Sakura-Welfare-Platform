@@ -9,6 +9,8 @@ import { lotteryDefaultVideoPath } from '../src/activity-lottery-video.js';
 import { ACTIVITY_TUTORIALS } from '../src/activity-tutorial-media.js';
 import { lotteryChatEntryPath } from '../src/workspace/dashboard-flex.js';
 import { buildRosterWorkbook } from '../src/activity-roster-xlsx.js';
+import { handleActivityLottery } from '../src/activity-lottery.js';
+import { prizeImageRecognizer } from '../src/activity-prize-image-ai.js';
 
 function fixture(t) {
   const sqlite = new DatabaseSync(':memory:');
@@ -80,7 +82,7 @@ function fixture(t) {
   const send = (state, action, extra = {}, options = {}) => call(state.event.id, { ...options, body:{
     event_id:state.event.id, revision:state.revision, rosterVersion:state.rosterVersion, request_id:crypto.randomUUID(), action,...extra
   }});
-  return { sqlite, person, call, send, bucket, onBeforeSave(callback) { beforeSave = callback; } };
+  return { sqlite, db, person, call, send, bucket, onBeforeSave(callback) { beforeSave = callback; } };
 }
 
 async function ok(request) {
@@ -89,6 +91,39 @@ async function ok(request) {
   assert.equal(data.success, true);
   return data;
 }
+
+test('prize screenshot preview respects event permissions and never writes to the lottery', async t => {
+  const f = fixture(t);
+  f.sqlite.exec('PRAGMA query_only=ON');
+  let calls=0;
+  const image={type:'image/png',base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+cFXsAAAAASUVORK5CYII='};
+  const base='https://fixture.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1';
+  const recognize=prizeImageRecognizer({DASHSCOPE_BASE_URL:base,DASHSCOPE_API_KEY:'fixture-key'},async (url,options)=>{
+    calls++;assert.equal(url,base+'/chat/completions');assert.equal(options.redirect,'error');
+    assert.equal(options.headers.Authorization,'Bearer fixture-key');
+    const payload=JSON.parse(options.body);
+    assert.equal(payload.model,'qwen3-vl-plus');
+    assert.equal(payload.messages[1].content[0].image_url.url,'data:image/png;base64,'+image.base64);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({prizes:[{name:'首獎',quantity:1},{name:'二獎',quantity:null}]})}}]});
+  });
+  assert.equal(prizeImageRecognizer({DASHSCOPE_BASE_URL:'https://other.test/compatible-mode/v1',DASHSCOPE_API_KEY:'fixture-key'}),null);
+  const preview=(actor,file,provider=recognize,consent='aliyun')=>handleActivityLottery(new Request('https://isolated.test/admin-api/activity-lottery?preview=prize-image&event_id=family',{
+    method:'POST',body:JSON.stringify({file,confirmed_provider:consent,action:'draw'})
+  }),f.db,actor,provider);
+  assert.equal((await preview('',image)).status,403);
+  assert.equal((await preview('editor:club_editor:clubs',image)).status,403);
+  assert.equal((await preview('admin:test',{...image,type:'image/jpeg'})).status,400);
+  assert.equal((await preview('admin:test',image,null)).status,503);
+  assert.equal((await preview('admin:test',image,recognize,null)).status,400);
+  assert.equal(calls,0);
+  assert.deepEqual((await ok(preview('editor:activity_editor:activities',image))).prizes,[{name:'首獎',quantity:1},{name:'二獎',quantity:null}]);
+  assert.equal(calls,1);
+  assert.equal((await preview('admin:test',image,async()=>({prizes:[]}))).status,422);
+  const path='/admin-api/activity-lottery?preview=prize-image&event_id=family';
+  const body={file:{type:'image/png',base64:'A'.repeat(90000)}};
+  assert.equal((await f.call('family',{path,body,token:'clubs'})).status,403);
+  assert.equal((await f.call('family',{path,body,token:'activities'})).status,503);
+});
 
 test('prize Excel is scoped, append-only, atomic and idempotent even after an official fixture draw',async t=>{
   const f = fixture(t);
@@ -352,7 +387,11 @@ test('browser can configure family tickets, play projection video and display on
     page.setDefaultTimeout(5000);
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
-    page.on('dialog',dialog=>dialog.accept());
+    let cancelImageConsent=true, imageRequests=0;
+    page.on('dialog',dialog=>{
+      if (dialog.message().includes('阿里雲') && cancelImageConsent) {cancelImageConsent=false;return dialog.dismiss();}
+      return dialog.accept();
+    });
     await page.addInitScript(()=>localStorage.setItem('sakura_admin_session',JSON.stringify({token:'admin'})));
     await page.addInitScript(()=>{
       window.liff={init:async()=>{},isLoggedIn:()=>true,getProfile:async()=>({userId:'synthetic'}),getIDToken:()=> 'fixture-token'};
@@ -372,6 +411,11 @@ test('browser can configure family tickets, play projection video and display on
       }});
       if(url.pathname==='/admin-api/activity-form') return route.fulfill({json:{success:true,schema:{fields:[],rules:[]},revision:0,registrations:[]}});
       const headers=request.headers();
+      if (url.pathname==='/admin-api/activity-lottery' && url.searchParams.get('preview')==='prize-image') {
+        imageRequests++; assert.equal(request.postDataJSON().confirmed_provider,'aliyun');
+        const response=await handleActivityLottery(new Request(request.url(),{method:'POST',body:request.postData()}),f.db,'admin:admin',async()=>({prizes:[{name:'截圖獎',quantity:null}]}));
+        return route.fulfill({status:response.status,json:await response.json()});
+      }
       const response=await f.call('family',{path:url.pathname+url.search,method:request.method(),
         token:headers.authorization==='Bearer admin'?'admin':'',
         headers:{...(headers.range?{Range:headers.range}:{}),...(request.method()==='PUT'?{'Content-Type':headers['content-type']||''}:{})},
@@ -545,6 +589,23 @@ test('browser can configure family tickets, play projection video and display on
     const file=page.locator('#lottery-file'), note=page.locator('#lottery-import-note');
     const confirm=page.getByRole('button',{name:'確認匯入'});
     const beforeImport=await ok(f.call());
+    const imageSource=await browser.newPage();
+    await imageSource.setContent('<table><tr><th>獎項名稱</th><th>名額</th></tr><tr><td>截圖獎</td><td>2</td></tr></table>');
+    const screenshot=await imageSource.locator('table').screenshot();
+    await imageSource.close();
+    const pickImage=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'AI 辨識截圖'}).click();
+    await (await pickImage).setFiles({name:'獎項.png',mimeType:'image/png',buffer:screenshot});
+    await note.getByText('已取消辨識。').waitFor();
+    assert.equal(imageRequests,0);
+    await page.locator('#lottery-image-file').setInputFiles({name:'獎項.png',mimeType:'image/png',buffer:screenshot});
+    await note.getByText(/辨識到 1 項/).waitFor();
+    assert.equal(imageRequests,1);
+    assert.ok(await confirm.isDisabled());
+    await page.getByLabel('第 2 列名額').fill('2');
+    assert.ok(await confirm.isEnabled());
+    assert.deepEqual(await ok(f.call()),beforeImport);
+    await page.getByRole('button',{name:'取消匯入'}).click();
     const pendingTemplate=page.waitForEvent('download');
     await page.getByRole('button',{name:'下載 Excel 範本'}).click();
     const template=await pendingTemplate;
@@ -577,6 +638,16 @@ test('browser can configure family tickets, play projection video and display on
     await upload(good);
     await note.getByText(/2 筆有誤/).waitFor();
     assert.ok(await confirm.isDisabled());
+    await page.locator('#lottery-image-file').setInputFiles({name:'獎項.png',mimeType:'image/png',buffer:screenshot});
+    await note.getByText(/辨識到 1 項/).waitFor();
+    await page.getByLabel('第 2 列獎項名稱').fill('修正後獎項');
+    await page.getByLabel('第 2 列名額').fill('3');
+    await confirm.click();
+    await note.getByText(/已匯入 1 項/).waitFor();
+    const afterImage=await ok(f.call());
+    assert.equal(afterImage.prizes.at(-1).name,'修正後獎項');
+    assert.equal(afterImage.prizes.at(-1).quantity,3);
+    assert.deepEqual(afterImage.winners,beforeImport.winners);
     const stageClosed = stage.waitForEvent('close');
     await page.getByRole('button',{name:'關閉／返回活動'}).click();
     await stageClosed;

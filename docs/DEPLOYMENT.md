@@ -2,6 +2,8 @@
 
 ## 正式部署目標
 
+獎項截圖辨識使用阿里雲百煉。請在正式 Worker 設定 Secret `DASHSCOPE_API_KEY`，以及同一工作空間的 `DASHSCOPE_BASE_URL`（HTTPS，結尾為 `/compatible-mode/v1`），並確認該工作空間可呼叫 `qwen3-vl-plus`。管理員選檔後先確認傳給阿里雲，預覽並修正辨識結果，再按「確認匯入」新增獎項。
+
 ```text
 Worker: sakura-welfare-platform
 D1: sakura-welfare-db
