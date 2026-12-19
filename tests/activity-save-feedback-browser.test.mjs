@@ -121,7 +121,7 @@ test('roster searches names and employee numbers without changing activity total
         { id: 'one', employee_name: '測試小明', employee_no: '000123', display_name: 'LINE A', schema,
           answers: { employee_name: '測試小明', employee_no: '000123' }, created_at: '2026-01-01T00:00:00Z', checked_in: true, checked_at: '2026-01-01T01:00:00Z' },
         { id: 'two', employee_name: '測試小華', employee_no: '000456', display_name: 'LINE B', schema,
-          answers: { employee_name: '測試小華', employee_no: '000456' }, created_at: '2026-01-02T00:00:00Z', checked_in: false }
+          answers: { employee_name: '測試小華', employee_no: '000456' }, registered_count: 4, created_at: '2026-01-02T00:00:00Z', checked_in: false }
       ];
       let attendanceReads = 0;
       page.on('pageerror', error => errors.push(error.message));
@@ -142,6 +142,11 @@ test('roster searches names and employee numbers without changing activity total
             attendance: [], summary: { event_total: 1, active_total: 1, checkin_total: 0 } } });
         }
         if (url.pathname === '/admin-api/activity-form') {
+          if (request.method() === 'POST') {
+            assert.deepEqual(request.postDataJSON(), {action:'manual_checkin',event_id:event.id,registration_id:'two',attendance_count:3,confirmed:true});
+            Object.assign(rows.at(-1), {checked_in:true, attendance_count:3, checked_at:'2026-12-19T10:00:00Z'});
+            return route.fulfill({json:{success:true,message:'簽到成功'}});
+          }
           assert.equal(request.method(), 'GET');
           assert.equal(request.headers().authorization, 'Bearer synthetic');
           const keyword = url.searchParams.get('roster_keyword') || '';
@@ -150,7 +155,7 @@ test('roster searches names and employee numbers without changing activity total
           const matches = rows.filter(row => keyword === '慢查' ? row.id === 'one' : !keyword || row.employee_name.includes(keyword) || row.employee_no.includes(keyword));
           const pages = Math.max(1, Math.ceil(matches.length / 50));
           const currentPage = Math.min(Number(url.searchParams.get('roster_page') || 1), pages);
-          return route.fulfill({ json: { success: true, event, schema, revision: 1, registration_count: 51,
+          return route.fulfill({ json: { success: true, event, schema, revision: 1, registration_count: 51, can_manual_checkin:true,
             checked_in_count: 1, not_checked_in_count: 50, roster_revision: 'synthetic-revision',
             roster_page: currentPage, roster_page_size: 50, roster_pages: pages, roster_match_count: matches.length,
             registrations: matches.slice((currentPage - 1) * 50, currentPage * 50) } });
@@ -210,6 +215,18 @@ test('roster searches names and employee numbers without changing activity total
         assert.equal(await results.locator('summary span').filter({ hasText: '測試小華' }).count(), 1);
         assert.equal(await results.locator('summary span').filter({ hasText: '測試小明' }).count(), 0);
         assert.equal(await page.locator('#af-roster-dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+        const manual = results.getByRole('button', {name:'手動核准簽到'});
+        await manual.click();
+        const panel = results.locator('.af-manual-panel');
+        assert.match(await panel.innerText(), /測試小華｜工號 000456/);
+        assert.equal(await panel.getByRole('spinbutton').inputValue(), '4');
+        await panel.getByRole('button',{name:'返回名單'}).click();
+        await manual.click();
+        await panel.getByRole('spinbutton').fill('3');
+        await panel.getByRole('button',{name:'確認簽到'}).click();
+        await results.locator('[data-attendance="checked-in"]').filter({hasText:'實到人數：3 人'}).waitFor();
+        assert.equal(await manual.count(), 0);
+        assert.equal(await input.inputValue(), '000456');
         assert.deepEqual(errors, []);
       } finally {
         releaseSlow();

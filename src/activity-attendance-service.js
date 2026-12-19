@@ -56,8 +56,9 @@ export async function commitActivityAttendance(db, candidate, { actor, source, q
   const { event, member, employeeNo, registration, previous, userId, start, end } = candidate;
   if (previous) return { success: true, code: "already_checked_in", message: "已完成簽到，不會重複核銷。", data: { checked_at: previous.checked_at, display_name: registration.display_name, ...(storedAttendanceCount(previous.raw_payload)!==null?{attendance_count:storedAttendanceCount(previous.raw_payload)}:{}) } };
   const id = crypto.randomUUID();
-  const checkOverflowSetting = source === 'activity_self_qr' && event.allow_attendance_over_registration === 1;
-  const party = attendanceCount === null ? null : registeredPartyCount(registration, checkOverflowSetting);
+  const manual = source === 'activity_admin_manual';
+  const checkOverflowSetting = (manual || source === 'activity_self_qr') && event.allow_attendance_over_registration === 1;
+  const party = attendanceCount === null ? null : registeredPartyCount(registration, manual || checkOverflowSetting);
   const audit = JSON.stringify({ source, actor, registration_id: registration.id,
     ...(party ? { attendance_count: attendanceCount, registered_count: party.kind === 'count' ? party.count : null } : {}) });
   const guard = activityEmployeeWriteGuard(event, userId, employeeNo);

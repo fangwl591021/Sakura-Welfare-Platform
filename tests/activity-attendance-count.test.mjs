@@ -7,6 +7,41 @@ let identity={lineUserId:QR_USER};const submit=vm.runInNewContext('('+source.sli
 const req=(body={})=>new Request('https://activity.test/api/activity-checkin',{method:'POST',body:JSON.stringify({event_id:'event-1',token:'original-qr',id_token:'synthetic',...body})});
 function setRegistration(f,schema,answers){f.sqlite.prepare('UPDATE welfare_activity_registrations SET schema_json=?,answers_json=?').run(JSON.stringify(schema),JSON.stringify(answers));}
 const schema={fields:[{id:'party',label:'人數',type:'text'}],rules:[]};
+test('manual attendance verifies event, staff, count and confirmation; QR and manual share one audited record', async () => {
+  const f = await qrFixture();
+  try {
+    enableMigration(f);
+    setRegistration(f, schema, {party:'4'});
+    const post = (overrides = {}, token = 'test-admin', origin = 'https://activity.test') => f.call(new Request('https://activity.test/admin-api/activity-form', {
+      method:'POST', headers:{Authorization:'Bearer '+token, Origin:origin, 'Content-Type':'application/json'},
+      body:JSON.stringify({event_id:'event-1', action:'manual_checkin', registration_id:'qr-registration', confirmed:true, attendance_count:3, ...overrides})
+    }));
+    assert.equal((await post({},'test-member')).status,403);
+    assert.equal((await post({},'test-admin','https://other.test')).status,403);
+    for (const value of [{confirmed:false},{registration_id:'other'},{attendance_count:5},{attendance_count:0},{attendance_count:'3'}]) {
+      assert.equal((await (await post(value)).json()).success,false);
+    }
+    assert.equal(f.count(),0);
+    const saved = await (await post()).json();
+    assert.equal(saved.code,'checked_in');
+    assert.equal((await (await post({attendance_count:2})).json()).code,'already_checked_in');
+    assert.equal((await submit(req({action:'confirm',attendance_count:4}),f.env.DB,{})).code,'already_checked_in');
+    assert.equal(f.count(),1);
+    assert.deepEqual(JSON.parse(f.sqlite.prepare('SELECT raw_payload FROM welfare_activity_checkins').get().raw_payload),
+      {source:'activity_admin_manual',actor:'admin:test-admin',registration_id:'qr-registration',attendance_count:3,registered_count:4});
+    const roster = await (await f.call(new Request('https://activity.test/admin-api/activity-form?event_id=event-1',{headers:{Authorization:'Bearer test-admin'}}))).json();
+    assert.equal(roster.checked_in_count,1);
+    assert.equal(roster.attendance_people,3);
+    assert.equal(roster.registrations[0].registered_count,4);
+    f.sqlite.exec("DELETE FROM welfare_activity_checkins");
+    f.sqlite.exec("UPDATE welfare_activity_events SET checkin_end_at='2020-01-02T00:00'");
+    assert.equal((await (await post()).json()).code,'ended');
+    assert.equal(f.count(),0);
+    f.sqlite.exec("UPDATE welfare_activity_events SET checkin_end_at='2099-12-31T23:59',allow_attendance_over_registration=1");
+    assert.equal((await (await post({attendance_count:6})).json()).data.attendance_count,6);
+    assert.equal(JSON.parse(f.sqlite.prepare('SELECT raw_payload FROM welfare_activity_checkins').get().raw_payload).registered_count,4);
+  } finally { f.sqlite.close(); }
+});
 test('self check-in previews saved text count and stores actual count exactly once',async()=>{const f=await qrFixture();try{setRegistration(f,schema,{party:'4'});f.queries.length=0;let p=await submit(req({action:'preview'}),f.env.DB,{});assert.equal(p.data.registered_count,4);assert.equal(f.count(),0);assert.ok(f.queries.every(q=>/^\s*SELECT/i.test(q)));for(const n of [0,5,1.5,'3',true]){const bad=await submit(req({action:'confirm',attendance_count:n}),f.env.DB,{});assert.equal(bad.success,false);assert.equal(f.count(),0);}let done=await submit(req({action:'confirm',attendance_count:3}),f.env.DB,{});assert.equal(done.code,'checked_in');assert.equal(done.data.attendance_count,3);assert.equal(f.count(),1);done=await submit(req({action:'confirm',attendance_count:2}),f.env.DB,{});assert.equal(done.code,'already_checked_in');assert.equal(done.data.attendance_count,3);p=await submit(req({action:'preview'}),f.env.DB,{});assert.equal(p.data.attendance_count,3);assert.equal(f.count(),1);}finally{f.sqlite.close();}});
 test('registration with no count preserves legacy check-in and old records are not guessed',async()=>{const f=await qrFixture();try{const p=await submit(req({action:'preview'}),f.env.DB,{});assert.equal(p.data.registered_count,null);const result=await submit(req({action:'confirm'}),f.env.DB,{});assert.equal(result.code,'checked_in');assert.equal(result.data.attendance_count,undefined);}finally{f.sqlite.close();}});
 test('ambiguous or malformed count fails closed; full-width digits accepted',async()=>{for(const [fields,answers,kind] of [[[{id:'x',label:'人數',type:'text'}],{x:'４'},'count'],[[{id:'x',label:'人數',type:'text'}],{x:'四人'},'invalid'],[[{id:'x',label:'人數',type:'text'},{id:'y',label:'報名人數',type:'number'}],{x:'4',y:4},'ambiguous']])assert.equal(registeredPartyCount({schema_json:JSON.stringify({fields}),answers_json:JSON.stringify(answers)}).kind,kind);});

@@ -14,6 +14,7 @@ import { registrationEditState, updateOwnActivityRegistration } from "./activity
 import {editorRole,editorCanReadEvent} from './editor-access.js';
 import { readActivityRosterPrefill, applyActivityRosterPrefill } from './activity-roster-prefill.js';
 import { handleMyActivityRegistrations } from './activity-self-service.js';
+import { readActivityAttendanceCandidate, commitActivityAttendance, registeredPartyCount, MAX_ACTIVITY_ATTENDANCE } from './activity-attendance-service.js';
 
 const latestFormSql = `SELECT * FROM welfare_activity_forms WHERE event_id = ? ORDER BY revision DESC LIMIT 1`;
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -119,6 +120,27 @@ async function adminRequest(request, env, deps) {
   if(!await editorCanReadEvent(db,actor,eventId))return denied();
   const event = await db.prepare("SELECT id, title, start_at, end_at, location FROM welfare_activity_events WHERE id = ?").bind(eventId).first();
   if (!event) return json({ success: false, message: "找不到活動。" }, 404);
+  const canManuallyCheckIn = async () => !actor.startsWith("line:") || (await deps.findAdmin(db, actor.slice(5)))?.role === "admin";
+  if (request.method === "POST" && body.action === "manual_checkin") {
+    if ((request.headers.has("Origin") && request.headers.get("Origin") !== url.origin) || request.headers.get("Sec-Fetch-Site") === "cross-site") return denied();
+    if (!await canManuallyCheckIn()) return denied();
+    if (body.confirmed !== true || typeof body.registration_id !== "string" || !body.registration_id || body.registration_id.length > 100) return invalid("請先核對報名資料並確認簽到。");
+    const target = await db.prepare("SELECT line_user_id FROM welfare_activity_registrations WHERE event_id=? AND id=?").bind(eventId, body.registration_id).first();
+    if (!target) return json({ success: false, message: "找不到此活動的報名紀錄，請重新整理名單。" }, 404);
+    const candidate = await readActivityAttendanceCandidate(db, eventId, target.line_user_id);
+    if (!candidate.success) return json(candidate, 409);
+    if (candidate.registration.id !== body.registration_id) return invalid("報名資料已更新，請重新整理名單。");
+    const count = body.attendance_count;
+    if (!candidate.previous) {
+      const party = registeredPartyCount(candidate.registration, true);
+      const allowOver = candidate.event.allow_attendance_over_registration === 1;
+      if (!allowOver && ["ambiguous", "invalid"].includes(party.kind)) return invalid("無法確認報名人數，請先核對報名表。");
+      const limit = allowOver ? MAX_ACTIVITY_ATTENDANCE : party.count ?? 1;
+      if (!Number.isSafeInteger(count) || count < 1 || count > limit) return invalid("實到人數須為 1 至 " + limit + " 人。");
+    }
+    const result = await commitActivityAttendance(db, candidate, { actor, source: "activity_admin_manual", attendanceCount: count });
+    return json(result, result.success ? 200 : 409);
+  }
   if (request.method === "POST" && ["cancel_registration", "cancel_all_registrations"].includes(body.action)) {
     if (request.headers.get("Origin") && request.headers.get("Origin") !== url.origin) return denied();
     return cancelActivityRegistrations(db, event, actor, body);
@@ -151,13 +173,14 @@ async function adminRequest(request, env, deps) {
       WHERE r.event_id = ?`).bind(eventId).first();
     const total = Number(count?.total || 0), checkedIn = Number(count?.checked_in || 0);
     const roster = await readActivityRosterPage(db, eventId, keyword, requestedPage, total);
-    return json({ success: true, event, revision: current?.revision || 0,
+    return json({ success: true, event, revision: current?.revision || 0, can_manual_checkin: await canManuallyCheckIn(),
       schema: current ? JSON.parse(current.schema_json) : { version: 1, fields: [], rules: [] },
       registration_count: total, checked_in_count: checkedIn, not_checked_in_count: total - checkedIn,
       attendance_people: Number(count?.attendance_people || 0), attendance_unknown: Number(count?.attendance_unknown || 0),
       roster_page: roster.page, roster_pages: roster.pages, roster_page_size: roster.pageSize, roster_match_count: roster.matchCount,
       roster_revision: await readRegistrationCancellationRevision(db, eventId),
       registrations: roster.rows.map(row => ({ ...ownRegistration(row), display_name: row.display_name,
+        registered_count: registeredPartyCount(row, true).count ?? null,
         ...(row.employee_name !== undefined ? { employee_name: row.employee_name, nationality: row.nationality } : {}),
         ...(row.employee_no ? { employee_no: row.employee_no } : {}),
         ...(row.recorded_employee_name ? { recorded_employee_name: row.recorded_employee_name } : {}),

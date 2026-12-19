@@ -600,7 +600,48 @@ const installActivityFormEditor = String.raw`function installActivityFormEditor(
           + (entry.display_name && entry.display_name !== name ? "｜LINE：" + entry.display_name : "");
         const info = node("div", null, { class: "af-response-info" });
         info.append(details, node("p", identity, { class: "af-registration-attendance" }), attendance);
-        row.append(info, cancelOne); list.append(row);
+        const actions = node("div", null, { class: "af-row-actions" });
+        row.append(info, actions);
+        if (result.can_manual_checkin && !entry.checked_in) {
+          const manual = node("button", "手動核准簽到", { type: "button", class: "btn af-manual-open", "aria-expanded": "false" });
+          actions.append(manual);
+          manual.onclick = () => {
+            if (row.querySelector(".af-manual-panel")) return;
+            const panel = node("div", null, { class: "af-manual-panel" });
+            const field = node("label", "實到人數（含本人及家屬）");
+            const count = node("input", null, { type: "number", min: "1", max: "10000", step: "1", inputmode: "numeric", required: "" });
+            if (entry.registered_count) count.value = String(entry.registered_count);
+            field.append(count);
+            const confirm = node("button", "確認簽到", { type: "button", class: "btn" });
+            const back = node("button", "返回名單", { type: "button", class: "btn" });
+            const status = node("p", "", { role: "status" });
+            const buttons = node("div", null, { class: "af-registration-actions" });
+            buttons.append(confirm, back);
+            panel.append(node("strong", name + (entry.employee_no ? "｜工號 " + entry.employee_no : "")), field, buttons, status);
+            row.append(panel);
+            manual.setAttribute("aria-expanded", "true"); manual.disabled = true; cancelOne.disabled = true;
+            count.focus();
+            back.onclick = () => {
+              panel.remove(); manual.disabled = false; cancelOne.disabled = false;
+              manual.setAttribute("aria-expanded", "false"); manual.focus();
+            };
+            confirm.onclick = async () => {
+              if (confirm.disabled || seq !== rosterSequence || state.selected !== id || !count.reportValidity()) return;
+              confirm.disabled = back.disabled = count.disabled = true;
+              status.textContent = "正在確認簽到…";
+              try {
+                const saved = await api({ action: "manual_checkin", event_id: id, registration_id: entry.id, attendance_count: count.valueAsNumber, confirmed: true });
+                if (seq !== rosterSequence || state.selected !== id) return;
+                await Promise.all([loadRoster(id, page), refreshAttendance()]);
+                if (state.selected === id && rosterSequence === seq + 1 && !$af("af-roster-status").textContent) $af("af-roster-status").textContent = name + "：" + saved.message;
+              } catch (error) {
+                status.textContent = error.message + " 若送出時連線中斷，請重整名單確認結果。";
+                confirm.disabled = back.disabled = count.disabled = false;
+              }
+            };
+          };
+        }
+        actions.append(cancelOne); list.append(row);
       }
       $af("af-responses").append(list);
       const pageSize = result.roster_page_size || 50;
@@ -1014,6 +1055,9 @@ const installActivityRegistration = String.raw`function installActivityRegistrat
 }`;
 
 const styles = `<style>
+.af-row-actions{display:grid;gap:6px}.af-row-actions button,.af-manual-panel button{min-height:44px}
+#af-roster-dialog .af-manual-open{background:#edf7f1;border-color:#80b49a;color:#13573c}
+.af-manual-panel{grid-column:1/-1;display:grid;gap:10px;background:#f2f8f5;padding:12px;border-radius:8px}.af-manual-panel label{display:grid;gap:4px}.af-manual-panel input{min-height:44px;width:100%;box-sizing:border-box}.af-manual-panel p:empty{display:none}
 #af-copy-notice{color:#1556a3;margin:0 0 12px}
 #eventForm .af-copied-value,#eventForm.af-copied-draft .checks label:has(input:checked),
 #eventForm.af-copied-draft .audience-list label:has(input:checked),
